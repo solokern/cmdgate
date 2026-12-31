@@ -1,0 +1,28 @@
+[package]
+name = "cmdgate"
+description = "PreToolUse and Stop hook for AI coding agents: blocks destructive commands and secret reads in linear time, and checks the work before the agent stops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# It compares with files of the whole repository.
+exclude = ["/tests/contract.rs"]
+
+[[bin]]
+name = "cmdgate"
+path = "src/main.rs"
+
+[dependencies]
+cmdgate-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

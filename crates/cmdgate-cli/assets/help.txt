@@ -1,0 +1,26 @@
+cmdgate - asks the rules before an AI agent runs a command, and the tests before it stops
+
+  cmdgate pretool [options]      PreToolUse hook, reads JSON on stdin (alias: check)
+  cmdgate verify [options]       Stop hook, runs your checks if files have changed
+  cmdgate init [--host <name>]   hook settings to paste: claude, codex, cursor, gemini, generic
+  cmdgate test --rule-file <file> --cmd <line>    try deny rules on one line
+  cmdgate config --show          rules in force, and where they come from
+  cmdgate bench [--runs <n>]     how long the hook takes on this computer
+  cmdgate --schema               JSON Schema of the --json output
+  cmdgate agent-guide            snippet for AGENTS.md, CLAUDE.md or .cursorrules
+
+Options of pretool
+  --cmd <line>           check this command line, without stdin
+  --rules <file>         deny rules on top of the configuration files
+  --preset <name>        floor, default or strict
+Options of verify
+  --root <dir>           check this folder, without stdin
+  --config <file>        checks from this file only
+  --allow-repo-verify    also run the checks in .cmdgate.toml of the repository
+Everywhere
+  --fail-closed          2 instead of 3, for agents that ignore every other code
+  --json                 one JSON object instead of text (not with init)
+  -h, --help   -V, --version
+
+Exit code: 0 allowed or passed, 2 blocked or failed, 3 cannot tell (a broken or unsafe
+configuration file, or input that makes no sense), 64 wrong usage.

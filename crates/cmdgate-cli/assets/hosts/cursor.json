@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      { "command": "cmdgate pretool --fail-closed", "failClosed": true }
+    ],
+    "beforeReadFile": [
+      { "command": "cmdgate pretool --fail-closed", "failClosed": true }
+    ],
+    "stop": [{ "command": "cmdgate verify" }]
+  }
+}

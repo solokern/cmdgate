@@ -1,0 +1,29 @@
+# cmdgate
+
+> cmdgate is a command-line program for macOS and Linux, written in Rust, that AI coding agents call as a hook. Before each tool call it blocks destructive commands, secret reads and code piped from the internet into a shell. Before the agent stops, it runs the project's checks if files have changed. It reads a command line as a shell does, in linear time, and executes none of it.
+
+- Set up: `cmdgate init --host claude` (or `codex`, `cursor`, `gemini`, `generic`) prints hook settings to paste. It never edits files.
+- Hook before a tool call: `cmdgate pretool --fail-closed`, JSON on stdin. Accepts `{"tool_name": ..., "tool_input": {"command": ...}}`, `{"command": ...}` and file tools with `file_path`.
+- Try a command without running it: `cmdgate check --cmd '<command>'`.
+- Hook before the agent stops: `cmdgate verify`. Checks run without a shell and only if files have changed.
+- Exit codes: 0 allowed or passed, 2 blocked or failed, 3 cannot tell (`--fail-closed` makes that 2), 64 wrong usage.
+- Rules that are always on: critical-path, disk-wipe, fork-bomb, git-force-push, pipe-to-shell, secret-read, secret-write, guard-config, too-complex.
+- Rules that a user can allow in their own file: rm-unset-variable, git-discard, sql-destructive, env-dump, world-writable, sudo, agent-settings.
+- Configuration: `config.toml` of the user, and `.cmdgate.toml` in a repository. The latter is not trusted. It can only add rules, and its checks do not run until the user trusts it.
+- Try deny rules: `cmdgate test --rule-file rules.toml --cmd '<command>'`. Rules in force: `cmdgate config --show`. Speed on this computer: `cmdgate bench`.
+- Machine-readable output: `--json`, described by `cmdgate --schema`.
+- It is not a sandbox. A program that the agent writes and runs is not checked.
+- Install: `brew install solokern/tap/cmdgate` or `cargo install cmdgate --locked`.
+- License: MIT or Apache-2.0.
+
+## Docs
+
+- [README](https://github.com/solokern/cmdgate/blob/main/README.md): set-up, rules, configuration, exit codes, benchmark
+- [Agent snippet](https://github.com/solokern/cmdgate/blob/main/crates/cmdgate-cli/assets/agent-guide.md): text for AGENTS.md or CLAUDE.md, also printed by `cmdgate agent-guide`
+- [JSON Schema](https://github.com/solokern/cmdgate/blob/main/schemas/v1.output.schema.json): every field of the `--json` output
+
+## Optional
+
+- [Security](https://github.com/solokern/cmdgate/blob/main/SECURITY.md): threat model, what gets through, how to verify a release
+- [Architecture](https://github.com/solokern/cmdgate/blob/main/ARCHITECTURE.md): modules and design decisions
+- [Benchmark](https://github.com/solokern/cmdgate/blob/main/benches/README.md): method

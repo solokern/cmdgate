@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/solokern/cmdgate/main/schemas/v1.output.schema.json",
+  "title": "cmdgate --json output, version 1",
+  "description": "One object per call, on one line. Later 1.x versions may add fields, so ignore unknown ones.",
+  "type": "object",
+  "required": ["schema_version", "kind", "ok"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "kind": { "enum": ["pretool", "verify", "config", "bench", "error"] },
+    "ok": { "description": "The exit code is 0.", "type": "boolean" }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/pretool" },
+    { "$ref": "#/$defs/verify" },
+    { "$ref": "#/$defs/config" },
+    { "$ref": "#/$defs/bench" },
+    { "$ref": "#/$defs/error" }
+  ],
+  "$defs": {
+    "problems": {
+      "description": "What kept cmdgate from checking everything, such as a broken rule. Without a block, any problem means `undecided`.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "pretool": {
+      "description": "From `cmdgate pretool`, `cmdgate check` and `cmdgate test`.",
+      "type": "object",
+      "required": ["kind", "exit_code", "decision", "rule", "problems"],
+      "properties": {
+        "kind": { "const": "pretool" },
+        "exit_code": {
+          "description": "0 for allow, 2 for block, 3 for undecided, or 2 with --fail-closed.",
+          "enum": [0, 2, 3]
+        },
+        "decision": { "enum": ["allow", "block", "undecided"] },
+        "rule": {
+          "description": "The rule that blocks, or null.",
+          "type": ["object", "null"],
+          "required": ["id", "origin", "can_be_allowed", "reason", "hint", "subject"],
+          "properties": {
+            "id": { "type": "string" },
+            "origin": {
+              "description": "Text of a rule from a repository was written by whoever wrote the repository.",
+              "enum": ["built-in", "user", "repository"]
+            },
+            "can_be_allowed": {
+              "description": "The user can turn it off with `allow` in their own configuration.",
+              "type": "boolean"
+            },
+            "reason": { "type": "string" },
+            "hint": { "description": "What to do instead. May be empty.", "type": "string" },
+            "subject": {
+              "description": "The command or file that it is about, shortened.",
+              "type": "string"
+            }
+          }
+        },
+        "problems": { "$ref": "#/$defs/problems" }
+      }
+    },
+    "verify": {
+      "description": "From `cmdgate verify`.",
+      "type": "object",
+      "required": ["kind", "exit_code", "outcome", "changed_files", "passed", "failed", "problems"],
+      "properties": {
+        "kind": { "const": "verify" },
+        "exit_code": { "enum": [0, 2, 3] },
+        "outcome": {
+          "description": "`unchanged`: no file that a check cares about has changed. `passed_before` and `failed_before`: the same changes were checked before, and nothing ran.",
+          "enum": ["unchanged", "passed", "passed_before", "failed", "failed_before", "timed_out"]
+        },
+        "changed_files": { "type": "integer", "minimum": 0 },
+        "passed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["command", "duration_ms"],
+            "properties": {
+              "command": { "type": "string" },
+              "duration_ms": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "failed": {
+          "type": ["object", "null"],
+          "required": ["command", "exit_code", "output"],
+          "properties": {
+            "command": { "type": "string" },
+            "exit_code": {
+              "description": "The check's own code, 128+N after signal N. Null after a timeout.",
+              "type": ["integer", "null"]
+            },
+            "output": { "description": "The end of what it has printed.", "type": "string" }
+          }
+        },
+        "problems": { "$ref": "#/$defs/problems" }
+      }
+    },
+    "config": {
+      "description": "From `cmdgate config`.",
+      "type": "object",
+      "required": [
+        "kind", "exit_code", "preset", "allow", "user_file", "files", "repository", "rules",
+        "checks", "checks_not_trusted", "problems"
+      ],
+      "properties": {
+        "kind": { "const": "config" },
+        "exit_code": { "enum": [0, 3] },
+        "preset": { "enum": ["floor", "default", "strict"] },
+        "allow": { "type": "array", "items": { "type": "string" } },
+        "user_file": {
+          "description": "Where the user's file belongs, whether it exists or not.",
+          "type": ["string", "null"]
+        },
+        "files": {
+          "description": "The files that were read.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "repository": { "type": ["string", "null"] },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "origin", "is_on", "can_be_allowed", "blocks"],
+            "properties": {
+              "id": { "type": "string" },
+              "origin": { "enum": ["built-in", "user", "repository"] },
+              "is_on": { "type": "boolean" },
+              "can_be_allowed": { "type": "boolean" },
+              "blocks": { "type": "string" }
+            }
+          }
+        },
+        "checks": { "type": "array", "items": { "type": "string" } },
+        "checks_not_trusted": {
+          "description": "Commands in the repository's file that never run, because the user has not said to trust it.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "problems": { "$ref": "#/$defs/problems" }
+      }
+    },
+    "bench": {
+      "description": "From `cmdgate bench`.",
+      "type": "object",
+      "required": ["kind", "exit_code", "results"],
+      "properties": {
+        "kind": { "const": "bench" },
+        "exit_code": { "const": 0 },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "runs", "median_ms", "p95_ms", "max_ms"],
+            "properties": {
+              "name": { "type": "string" },
+              "runs": { "type": "integer", "minimum": 1 },
+              "median_ms": { "type": "number", "minimum": 0 },
+              "p95_ms": { "type": "number", "minimum": 0 },
+              "max_ms": { "type": "number", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "error": {
+      "description": "From any command, if there is no answer at all.",
+      "type": "object",
+      "required": ["kind", "exit_code", "error"],
+      "properties": {
+        "kind": { "const": "error" },
+        "exit_code": { "enum": [2, 3, 64] },
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {
+            "code": { "enum": ["usage", "undecided"] },
+            "message": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
