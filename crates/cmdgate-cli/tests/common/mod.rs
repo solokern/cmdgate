@@ -23,7 +23,7 @@ pub struct Ran {
 }
 
 impl Ran {
-    fn new(output: Output) -> Self {
+    pub fn new(output: Output) -> Self {
         Self {
             code: output.status.code().unwrap(),
             out: String::from_utf8(output.stdout).unwrap(),
@@ -99,7 +99,13 @@ impl Home {
 
     /// Runs with these bytes on stdin.
     pub fn feed(&self, args: &[&str], input: &[u8]) -> Ran {
+        self.feed_with(args, input, &[])
+    }
+
+    /// The same with these variables.
+    pub fn feed_with(&self, args: &[&str], input: &[u8], variables: &[(&str, &PathBuf)]) -> Ran {
         let mut command = self.command();
+        command.envs(variables.iter().copied());
         command.args(args).stdin(Stdio::piped());
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().unwrap();

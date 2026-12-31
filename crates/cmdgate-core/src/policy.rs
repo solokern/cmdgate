@@ -7,6 +7,7 @@ use crate::{
     regex::{Budget, Exhausted, Regex},
     rules::{self, Finding, RULES, Rule, Settings, Tier},
     shell::{self, Script},
+    text::{sanitize, shorten},
 };
 use std::{fmt, time::Duration};
 
@@ -14,6 +15,8 @@ use std::{fmt, time::Duration};
 /// but a repository could ask for many hard ones.
 const REPOSITORY_BUDGET: Duration = Duration::from_millis(20);
 const USER_BUDGET: Duration = Duration::from_millis(250);
+/// How many characters of a command a message shows.
+const MAX_SUBJECT: usize = 200;
 
 /// Who wrote a rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +85,7 @@ pub enum Action<'a> {
     Sql(&'a str),
 }
 
-/// Why a call must not happen.
+/// Why a call must not happen. All texts are safe to print: see [`sanitize`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Block {
@@ -218,7 +221,7 @@ impl Policy {
             Action::Sql(sql) => {
                 let found = rules::check_sql(sql).filter(|found| is_on(found.rule));
                 match found {
-                    Some(found) => blocked(found, shorten(sql)),
+                    Some(found) => blocked(&found, sql),
                     None => self.check_deny(&Texts {
                         line: Some(sql),
                         ..Texts::default()
@@ -246,7 +249,7 @@ impl Policy {
             // `sh` alone explains nothing. In `curl ... | sh`, the rest of the line does.
             let subject = command.map(shell::Command::text);
             let subject = subject.as_deref().or(line).unwrap_or_default();
-            return blocked(found, shorten(subject));
+            return blocked(&found, subject);
         }
         self.check_patterns(line, script)
     }
@@ -280,7 +283,7 @@ impl Policy {
         for name in &names {
             let found = rules::check_file(name, cwd, is_write, &self.paths, &self.settings, is_on);
             if let Some(found) = found {
-                return blocked(found, shorten(file));
+                return blocked(&found, file);
             }
         }
         if let (Some(on_disk), Some(first)) = (&on_disk, names.first_mut()) {
@@ -305,16 +308,16 @@ impl Policy {
                     Ok(None) => {}
                     Ok(Some(subject)) => {
                         verdict.block = Some(Block {
-                            rule: rule.id.clone(),
+                            rule: sanitize(&rule.id),
                             origin,
                             tier: None,
-                            reason: rule.reason.clone(),
-                            hint: rule.hint.clone(),
-                            subject: shorten(subject),
+                            reason: sanitize(&rule.reason),
+                            hint: sanitize(&rule.hint),
+                            subject: shorten(subject, MAX_SUBJECT),
                         });
                         return verdict;
                     }
-                    Err(Exhausted) => verdict.undecided.push(rule.id.clone()),
+                    Err(Exhausted) => verdict.undecided.push(sanitize(&rule.id)),
                 }
             }
         }
@@ -350,14 +353,14 @@ impl Texts<'_> {
     }
 }
 
-fn blocked(found: Finding, subject: String) -> Verdict {
+fn blocked(found: &Finding, subject: &str) -> Verdict {
     let block = Block {
         rule: found.rule.id.to_owned(),
         origin: Origin::BuiltIn,
         tier: Some(found.rule.tier),
-        reason: found.reason,
+        reason: sanitize(&found.reason),
         hint: found.rule.hint.to_owned(),
-        subject,
+        subject: shorten(subject, MAX_SUBJECT),
     };
     Verdict {
         block: Some(block),
@@ -365,23 +368,8 @@ fn blocked(found: Finding, subject: String) -> Verdict {
     }
 }
 
-/// One line of at most 200 characters.
-fn shorten(text: &str) -> String {
-    let is_shown = |c: &char| !c.is_control() || c.is_whitespace();
-    let spaced = |c: char| if c.is_whitespace() { ' ' } else { c };
-    let mut short: String = text
-        .chars()
-        .filter(is_shown)
-        .map(spaced)
-        .take(200)
-        .collect();
-    if short.len() < text.len() && text.chars().nth(200).is_some() {
-        short.push_str("...");
-    }
-    short
-}
-
-/// The commands in a line, as the patterns of deny rules see them.
+/// The commands in a line, as the patterns of deny rules see them. [`sanitize`] them before showing
+/// them to anybody.
 ///
 /// ```
 /// let commands = cmdgate_core::commands("cd web && sudo sh -c 'npm  \"ci\"'", None);

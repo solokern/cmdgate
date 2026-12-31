@@ -109,8 +109,14 @@ impl State {
 
     /// The value, if the command line itself has set the variable. Pays for its length.
     pub(super) fn value(&mut self, name: &str) -> Option<Value> {
-        let recent = self.variables.iter().rev().take(MAX_VARIABLES);
-        let (_, value) = recent.into_iter().find(|(known, _)| known == name)?;
+        let mut recent = self.variables.iter().rev().take(MAX_VARIABLES);
+        let Some((_, value)) = recent.find(|(known, _)| known == name) else {
+            if self.variables.len() > MAX_VARIABLES {
+                // It may have been set before those, and then the shell knows its value.
+                self.give_up();
+            }
+            return None;
+        };
         let value = value.clone();
         if let Value::Text(text) | Value::List(text) = &value
             && !self.expand(text.len())
@@ -131,14 +137,43 @@ impl State {
     /// `cd folder`. `None` if nobody knows where that is.
     pub(super) fn enter(&mut self, folder: Option<&str>) {
         self.cwd = folder.and_then(|folder| {
-            if folder.starts_with(['/', '~']) {
-                return Some(Rc::from(folder));
-            }
-            let cwd = self.cwd.as_deref()?;
-            Some(Rc::from(format!("{cwd}/{folder}")))
+            let start = if folder.starts_with(['/', '~']) {
+                ""
+            } else {
+                let cwd = self.cwd.as_deref();
+                cwd.filter(|cwd| cwd.starts_with(['/', '~']))?
+            };
+            Some(join(start, folder).into())
         });
-        self.cwd.take_if(|cwd| cwd.len() > MAX_FOLDER);
+        if self.cwd.take_if(|cwd| cwd.len() > MAX_FOLDER).is_some() {
+            self.give_up();
+        }
     }
+}
+
+/// Follows `path` from the folder `start`, without the `.` and `..` that would pile up when a script
+/// goes back and forth.
+fn join(start: &str, path: &str) -> String {
+    let mut folder = String::new();
+    for part in start.split('/').chain(path.split('/')) {
+        let is_first = folder.is_empty();
+        match (part, folder.rsplit_once('/')) {
+            ("" | ".", _) => {}
+            // Above `~` is a folder that has no other name here.
+            ("..", None) if !is_first => folder.push_str("/.."),
+            ("..", Some((_, ".."))) => folder.push_str("/.."),
+            ("..", above) => {
+                let length = above.map_or(0, |(above, _)| above.len());
+                folder.truncate(length);
+            }
+            (part, _) if is_first && part.starts_with('~') => folder.push_str(part),
+            (part, _) => folder.extend(["/", part]),
+        }
+    }
+    if folder.is_empty() {
+        folder.push('/');
+    }
+    folder
 }
 
 /// Takes `size` out of what is left. False if that is not enough.
@@ -149,5 +184,47 @@ fn cap(left: &mut usize, size: usize) -> bool {
             true
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_do_not_grow_when_a_script_goes_back() {
+        for (start, path, want) in [
+            ("/work", "a", "/work/a"),
+            ("/work", ".", "/work"),
+            ("/work", "./a//b/", "/work/a/b"),
+            ("/work/a", "../b", "/work/b"),
+            ("/work", "../..", "/"),
+            ("/", "a", "/a"),
+            ("", "/x/../y", "/y"),
+            ("", "~", "~"),
+            ("", "~/a", "~/a"),
+            ("~/a", "..", "~"),
+            ("~", "..", "~/.."),
+            ("~/..", "../b", "~/../../b"),
+            ("~/../b", "..", "~/.."),
+            ("~", "a~", "~/a~"),
+        ] {
+            assert_eq!(join(start, path), want, "{start} {path}");
+        }
+    }
+
+    #[test]
+    fn what_is_forgotten_is_reported() {
+        let mut state = State::new(0, Some("/work"));
+        state.assign("X", Value::Unknown);
+        for i in 0..MAX_VARIABLES {
+            assert!(state.value("X").is_some() && !state.too_complex, "{i}");
+            state.assign("Y", Value::Unknown);
+        }
+        assert!(state.value("Y").is_some() && !state.too_complex);
+        assert!(state.value("X").is_none() && state.too_complex);
+        let mut state = State::new(0, Some("/work"));
+        state.enter(Some(&"a/".repeat(MAX_FOLDER)));
+        assert!(state.cwd.is_none() && state.too_complex);
     }
 }

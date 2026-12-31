@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use crate::{proc, sha256::Sha256, sys};
+use crate::{proc, sanitize, sha256::Sha256, sys};
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
@@ -24,6 +24,9 @@ const GIT_OUTPUT: usize = 16 * 1024 * 1024;
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 /// Once this much has been read, only size and time of the other files count.
 const MAX_TOTAL: u64 = 256 * 1024 * 1024;
+/// The bits of a mode that say what kind of file it is, `S_IFMT`. POSIX fixes the number, and
+/// `libc` has it in a type that differs from system to system.
+const KIND: u32 = 0o17_0000;
 
 /// The state of a repository compared with a commit.
 #[derive(Debug, Default)]
@@ -143,7 +146,7 @@ fn add_file(digest: &mut Sha256, path: &Path, left: &mut u64) -> bool {
         digest.update(b"gone");
         return true;
     };
-    let kind = meta.mode() & (u32::from(libc::S_IFMT) | 0o111);
+    let kind = meta.mode() & (KIND | 0o111);
     digest.update(&kind.to_be_bytes());
     digest.update(&meta.len().to_be_bytes());
     if meta.is_symlink() {
@@ -202,7 +205,7 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     match proc::run(&mut command, GIT_LIMIT, GIT_OUTPUT) {
         Ok(Some(done)) if done.code == 0 => Ok(done.stdout),
         Ok(Some(done)) => {
-            let why = String::from_utf8_lossy(&done.stderr);
+            let why = sanitize(&String::from_utf8_lossy(&done.stderr));
             Err(format!("`git {verb}` failed: {}", why.trim()))
         }
         Ok(None) => Err(format!(

@@ -49,6 +49,7 @@ impl Program {
             insts: Vec::new(),
             direction,
             max_size,
+            work: 0,
         };
         builder.emit(node)?;
         builder.push(Inst::Match)?;
@@ -69,14 +70,30 @@ struct Builder {
     insts: Vec<Inst>,
     direction: Direction,
     max_size: usize,
+    /// Nodes and rounds so far. A repetition can cost time without adding an instruction.
+    work: usize,
 }
 
+/// How much work an instruction may take: the groups around it, and the rounds.
+const WORK_PER_STEP: usize = 4;
+
 impl Builder {
+    fn too_large(&self) -> PatternError {
+        PatternError::new(format!("needs more than {} steps", self.max_size), None)
+    }
+
+    fn work(&mut self) -> Result<(), PatternError> {
+        self.work += 1;
+        if self.work > self.max_size.saturating_mul(WORK_PER_STEP) {
+            return Err(self.too_large());
+        }
+        Ok(())
+    }
+
     /// Returns the place of the instruction.
     fn push(&mut self, inst: Inst) -> Result<usize, PatternError> {
         if self.insts.len() >= self.max_size {
-            let why = format!("needs more than {} steps", self.max_size);
-            return Err(PatternError::new(why, None));
+            return Err(self.too_large());
         }
         self.insts.push(inst);
         Ok(self.insts.len() - 1)
@@ -89,6 +106,7 @@ impl Builder {
     }
 
     fn emit(&mut self, node: &Node) -> Result<(), PatternError> {
+        self.work()?;
         match node {
             Node::Set(set) => self.push(Inst::Set(set.clone())).map(drop),
             Node::Assert(assert) => self.push(Inst::Assert(*assert)).map(drop),
@@ -125,7 +143,11 @@ impl Builder {
     }
 
     fn repeat(&mut self, node: &Node, min: u32, max: Option<u32>) -> Result<(), PatternError> {
+        if node.is_empty() || max == Some(0) {
+            return Ok(());
+        }
         for _ in 0..min {
+            self.work()?;
             self.emit(node)?;
         }
         let Some(max) = max else {
@@ -137,6 +159,7 @@ impl Builder {
         };
         let mut skips = Vec::new();
         for _ in min..max {
+            self.work()?;
             skips.push(self.push(Inst::Match)?);
             self.emit(node)?;
         }

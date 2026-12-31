@@ -5,15 +5,22 @@
 use crate::{
     args::Verify,
     config::{Config, Flags},
-    exit::{self, ALLOWED, BLOCKED, Failure, Result},
+    exit::{self, ALLOWED, BLOCKED, Result},
     json, output, payload,
+    place::show,
+    problems::Problems,
 };
-use cmdgate_core::verify::{Caller, Outcome, Report, verify};
+use cmdgate_core::{
+    shorten,
+    verify::{Caller, Outcome, Report, verify},
+};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How much of the output of a failed check the agent gets to read.
 const TAIL: usize = 3000;
+/// How much of the commands that a repository wants to run.
+const MAX_COMMANDS: usize = 200;
 
 /// Runs the gate and returns the exit code.
 pub(crate) fn run(options: &Verify) -> Result<u8> {
@@ -32,47 +39,54 @@ pub(crate) fn run(options: &Verify) -> Result<u8> {
         .clone()
         .or(payload.cwd.clone().map(PathBuf::from));
     let folder = folder.map_or_else(std::env::current_dir, Ok);
-    let folder = folder.and_then(|folder| folder.canonicalize());
-    let folder = folder.map_err(|e| Failure::undecided(format!("cannot find the folder: {e}")))?;
+    // An agent that has been stopped once knows of the problem, and cannot repair it.
+    let fail_closed = options.fail_closed && !payload.is_repeated_stop;
+    let answer = match folder.and_then(|folder| folder.canonicalize()) {
+        Ok(folder) => check(&folder, options, caller, fail_closed),
+        Err(e) => {
+            let mut problems = Problems::default();
+            problems.push(&format!("cannot find the folder: {e}"));
+            Answer {
+                report: None,
+                problems,
+                fail_closed,
+            }
+        }
+    };
+    let code = answer.code();
+    if options.json {
+        output::print(&answer.render());
+        return Ok(code);
+    }
+    let text = answer.describe();
+    if !text.is_empty() {
+        output::warn(&text);
+    }
+    Ok(payload.dialect.answer_stop(&text, code))
+}
+
+fn check(folder: &Path, options: &Verify, caller: Caller, fail_closed: bool) -> Answer {
     let flags = Flags {
         checks: options.config.as_deref(),
         allow_repo_verify: options.trusts_repository,
         ..Flags::default()
     };
-    let config = Config::load(&folder, &flags);
-    // An agent that has been stopped once knows of the problem, and cannot repair it.
-    let fail_closed = options.fail_closed && !payload.is_repeated_stop;
+    let config = Config::load(folder, &flags);
     let mut answer = Answer::new(&config, caller, fail_closed);
     if !config.not_trusted.is_empty() {
-        let commands = config.not_trusted.join("`, `");
-        let root = config.root.as_deref().unwrap_or(&folder).display();
-        answer.problems.push(format!(
+        let commands = shorten(&config.not_trusted.join("`, `"), MAX_COMMANDS);
+        let root = show(config.root.as_deref().unwrap_or(folder));
+        answer.problems.push(&format!(
             "the repository wants to run `{commands}`, which nobody has allowed. If you trust it, \
              add \"{root}\" to trusted_repos in your own configuration"
         ));
     }
-    let code = answer.code();
-    if options.json {
-        output::print(&answer.render());
-    } else if payload.is_cursor {
-        output::print(&answer.for_cursor());
-    }
-    if !options.json {
-        let text = answer.describe();
-        if !text.is_empty() {
-            output::warn(&text);
-        }
-    }
-    if payload.is_cursor && code == BLOCKED {
-        // Cursor goes on because of the message, not because of the code.
-        return Ok(ALLOWED);
-    }
-    Ok(code)
+    answer
 }
 
 struct Answer {
     report: Option<Report>,
-    problems: Vec<String>,
+    problems: Problems,
     fail_closed: bool,
 }
 
@@ -83,13 +97,13 @@ impl Answer {
         // Without a repository there are no changes, and without checks no questions.
         if let Some(root) = config.root.as_deref().filter(|_| !config.checks.is_empty()) {
             match &config.places.state {
-                None => problems.push("HOME is not set, so there is no place for the state".into()),
+                None => problems.push("HOME is not set, so there is no place for the state"),
                 Some(state) => match verify(root, &config.checks, state, caller) {
                     Ok(done) => {
-                        problems.extend(done.not_saved.clone());
+                        done.not_saved.iter().for_each(|why| problems.push(why));
                         report = Some(done);
                     }
-                    Err(why) => problems.push(why),
+                    Err(why) => problems.push(&why),
                 },
             }
         }
@@ -164,7 +178,7 @@ impl Answer {
             changed_files: usize,
             passed: Vec<Passed<'a>>,
             failed: Option<Failed<'a>>,
-            problems: &'a [String],
+            problems: &'a Problems,
         }
         #[derive(Serialize)]
         struct Passed<'a> {
@@ -217,19 +231,6 @@ impl Answer {
             problems: &self.problems,
         };
         json::render("verify", self.code() == ALLOWED, body)
-    }
-
-    fn for_cursor(&self) -> String {
-        #[derive(Serialize)]
-        struct Body {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            followup_message: Option<String>,
-        }
-        let is_blocked = self.code() == BLOCKED;
-        let body = Body {
-            followup_message: is_blocked.then(|| format!("cmdgate: {}", self.describe())),
-        };
-        serde_json::to_string(&body).unwrap_or_default() + "\n"
     }
 }
 

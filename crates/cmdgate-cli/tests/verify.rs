@@ -172,6 +172,13 @@ fn an_agent_is_not_kept_forever() {
     assert_eq!(stop(&home, &["--fail-closed"]).code, 2);
     let ran = home.feed(&["verify", "--fail-closed"], again.as_bytes());
     assert_eq!(ran.code, 3, "{}", ran.err);
+    // The folder of the agent can be gone as well.
+    for (is_repeated, want) in [(false, 2), (true, 3)] {
+        let input = json!({"cwd": "/no/such", "stop_hook_active": is_repeated}).to_string();
+        let ran = home.feed(&["verify", "--fail-closed"], input.as_bytes());
+        assert_eq!(ran.code, want, "{}", ran.err);
+        assert!(ran.err.contains("cannot find the folder"), "{}", ran.err);
+    }
 }
 
 #[test]

@@ -73,6 +73,15 @@ fn texts() -> Vec<String> {
         "python3 -c 'exec(\"a\",[\"b\",\"c\"])';",
         "sudo ",
         "cd a;",
+        "cd a;cd ..;",
+        "a=1;echo $b;",
+        "[[ a && ",
+        "cat --exclude .env ",
+        "cat ~/.net* ",
+        "dd of=a ",
+        "curl -so",
+        "git push --repo=a -f b;",
+        "\u{1b}]",
         "\u{e9}\u{4e2d}",
     ];
     let mut texts: Vec<_> = parts.map(fill).into();
@@ -174,6 +183,43 @@ fn famous_patterns_are_harmless() {
             eprintln!("{time:>10.1?}  {pattern}");
         }
     }
+}
+
+/// Small patterns that stand for billions of rounds, most of them without any instruction.
+#[test]
+fn patterns_are_refused_before_they_take_time() {
+    let empty = |group: &str| format!("((({group}{{1000}}){{1000}}){{1000}}){{1000}}");
+    let mut patterns = vec![
+        "((((){1000}){1000}){1000})".to_owned(),
+        "((((a{0}){1000}){1000}){1000})".to_owned(),
+        "((((((?i)){1000}){1000}){1000}){1000})".to_owned(),
+        empty("(|)"),
+        empty("(a{0}|b{0,0})"),
+        empty("(^)"),
+        empty("((?=))"),
+        empty("(a?)"),
+        empty("([a-z0-9_]{0,1})"),
+        empty(&("(".repeat(50) + "a" + &")".repeat(50))),
+    ];
+    patterns.extend(["(".repeat(20_000), "(|)*".repeat(5_000)]);
+    let time = |pattern: &str| {
+        let start = Instant::now();
+        let result = Regex::new(pattern).map(drop);
+        (start.elapsed(), result.is_err())
+    };
+    // The best of three, because other tests run at the same time.
+    let best = |pattern: &str| (0..3).map(|_| time(pattern)).min().unwrap();
+    for pattern in &patterns {
+        let (time, is_refused) = best(pattern);
+        assert!(is_refused, "{pattern:.40}");
+        assert!(time.as_millis() < 50, "{pattern:.40} takes {time:?}");
+        eprintln!("{time:>10.1?}  {pattern:.40}");
+    }
+    // Each brace could start a count. Looking for its end takes 0.2 s in all, and more than 2 s if
+    // every one of them reads the rest of the pattern.
+    let (time, _) = best(&"{".repeat(400_000));
+    assert!(time.as_millis() < 1000, "many braces take {time:?}");
+    eprintln!("{time:>10.1?}  braces");
 }
 
 /// Pieces of commands in random order. The overflow checks of a test build are on.

@@ -7,7 +7,10 @@ use std::{
     io,
     mem::MaybeUninit,
     ptr,
-    sync::atomic::{AtomicI32, Ordering},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 pub(crate) use libc::{O_NOFOLLOW, O_NONBLOCK, SIGCONT, SIGKILL, SIGTERM};
@@ -15,8 +18,21 @@ pub(crate) use libc::{O_NOFOLLOW, O_NONBLOCK, SIGCONT, SIGKILL, SIGTERM};
 /// What a person or an agent sends to stop a hook.
 const CANCEL: [c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, SIGTERM];
 
-/// The process group that a cancelling signal is passed on to. Zero if there is none.
-static RUNNING: AtomicI32 = AtomicI32::new(0);
+/// The process groups that a cancelling signal is passed on to. Zero is a free place. A handler can
+/// only read plain numbers, so this is no list that grows.
+static RUNNING: [AtomicI32; 64] = [const { AtomicI32::new(0) }; 64];
+
+/// The handlers belong to the whole process, and a library can be called from several threads. The
+/// first one installs them, and the last one puts back what was there before.
+static HANDLERS: Mutex<Handlers> = Mutex::new(Handlers {
+    users: 0,
+    replaced: Vec::new(),
+});
+
+struct Handlers {
+    users: usize,
+    replaced: Vec<(c_int, libc::sigaction)>,
+}
 
 /// Sends a signal to all processes of a group. False if none of them can receive it.
 pub(crate) fn signal_group(group: pid_t, signal: c_int) -> bool {
@@ -77,13 +93,45 @@ pub(crate) fn has_survivors(group: pid_t) -> bool {
 
 /// While this exists, a signal that ends this process also ends the group.
 pub(crate) struct PassOn {
-    replaced: Vec<(c_int, libc::sigaction)>,
+    /// `None` if more groups run at the same time than there are places. That one is on its own.
+    place: Option<&'static AtomicI32>,
 }
 
 impl PassOn {
     pub(crate) fn to(group: pid_t) -> Self {
-        RUNNING.store(group, Ordering::SeqCst);
-        let mut replaced = Vec::new();
+        let mut handlers = Handlers::lock();
+        let is_free = |place: &&AtomicI32| {
+            let taken = place.compare_exchange(0, group, Ordering::SeqCst, Ordering::SeqCst);
+            taken.is_ok()
+        };
+        let place = RUNNING.iter().find(is_free);
+        if handlers.users == 0 {
+            handlers.install();
+        }
+        handlers.users += 1;
+        Self { place }
+    }
+}
+
+impl Drop for PassOn {
+    fn drop(&mut self) {
+        let mut handlers = Handlers::lock();
+        if let Some(place) = self.place {
+            place.store(0, Ordering::SeqCst);
+        }
+        handlers.users = handlers.users.saturating_sub(1);
+        if handlers.users == 0 {
+            handlers.restore();
+        }
+    }
+}
+
+impl Handlers {
+    fn lock() -> MutexGuard<'static, Self> {
+        HANDLERS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn install(&mut self) {
         for signal in CANCEL {
             // SAFETY: `sigaction` is plain data, and all zeroes is a valid value of it.
             let mut action: libc::sigaction = unsafe { MaybeUninit::zeroed().assume_init() };
@@ -92,18 +140,14 @@ impl PassOn {
             // Under `nohup`, the caller asked to survive this signal.
             if let Some(old) = old.filter(|old| old.sa_sigaction != libc::SIG_IGN) {
                 set_action(signal, Some(&action));
-                replaced.push((signal, old));
+                self.replaced.push((signal, old));
             }
         }
-        Self { replaced }
     }
-}
 
-impl Drop for PassOn {
-    fn drop(&mut self) {
-        RUNNING.store(0, Ordering::SeqCst);
-        for (signal, old) in &self.replaced {
-            set_action(*signal, Some(old));
+    fn restore(&mut self) {
+        for (signal, old) in self.replaced.drain(..) {
+            set_action(signal, Some(&old));
         }
     }
 }
@@ -120,9 +164,11 @@ fn set_action(signal: c_int, action: Option<&libc::sigaction>) -> Option<libc::s
 
 /// Runs inside of a signal handler, where only a few calls are allowed: `kill` and `_exit` are.
 extern "C" fn on_cancel(signal: c_int) {
-    let group = RUNNING.load(Ordering::SeqCst);
-    signal_group(group, SIGTERM);
-    signal_group(group, SIGCONT);
+    for place in &RUNNING {
+        let group = place.load(Ordering::SeqCst);
+        signal_group(group, SIGTERM);
+        signal_group(group, SIGCONT);
+    }
     // SAFETY: ends the process at once. Nothing of ours needs to be cleaned up.
     unsafe { libc::_exit(128 + signal) }
 }
@@ -132,4 +178,38 @@ extern "C" fn on_cancel(signal: c_int) {
 pub fn user_id() -> u32 {
     // SAFETY: takes nothing and cannot fail.
     unsafe { libc::geteuid() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Who handles SIGHUP now.
+    fn handler() -> libc::sighandler_t {
+        set_action(libc::SIGHUP, None).unwrap().sa_sigaction
+    }
+
+    #[test]
+    fn handlers_stay_until_the_last_group_is_done() {
+        let ours = on_cancel as extern "C" fn(c_int) as libc::sighandler_t;
+        // Numbers that no process has. Other tests may hold places at the same time.
+        let groups = [i32::MAX, i32::MAX - 1, i32::MAX - 2];
+        let runs = |group: i32| RUNNING.iter().any(|p| p.load(Ordering::SeqCst) == group);
+        let [first, second, third] = groups.map(PassOn::to);
+        assert!(groups.into_iter().all(runs) && handler() == ours);
+        drop(first);
+        drop(third);
+        assert!(!runs(groups[0]) && runs(groups[1]) && handler() == ours);
+        drop(second);
+        assert!(!groups.into_iter().any(runs));
+        let threads: Vec<_> = (0..200)
+            .map(|i| std::thread::spawn(move || drop(PassOn::to(i32::MAX - 10 - i))))
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let handlers = Handlers::lock();
+        assert_eq!(handlers.users == 0, handler() != ours);
+        assert_eq!(handlers.users == 0, handlers.replaced.is_empty());
+    }
 }

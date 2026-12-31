@@ -24,14 +24,19 @@ These hold with every flag, preset and file:
 - A repository can add rules, protected branches and proposals for checks, and nothing else. Any other key is reported, and until it is gone, nothing counts as allowed.
 - Its checks **never run** unless you pass `--allow-repo-verify`, name the repository in `trusted_repos`, or pass its file to `--config` yourself. Whoever can write `.cmdgate.toml` could otherwise run any program each time an agent stops.
 - Its file must be a regular file of at most 64 KiB, opened without following a link and without waiting for a pipe. At most 32 rules, patterns of at most 512 bytes and a limited compiled size.
-- Its texts reach the agent as a quotation, without control characters, cut to 200 characters.
-- Your own file may be a link, but must belong to you or root, and nobody else may be able to write it. It is not taken from inside the repository that is being worked on, wherever `XDG_CONFIG_HOME` points.
+- Its texts reach the agent as a quotation, cut to 200 characters. Of its mistakes, at most ten are reported.
+- Your own file may be a link, but must belong to you or root, and nobody else may be able to write it. It is not taken from inside the repository that is being worked on, wherever `XDG_CONFIG_HOME`, `HOME` or a link points: both paths are followed to their real place before they are compared. The one exception is a home folder that is itself the top of the repository.
 - What cannot be read, compiled or finished in time is never skipped in silence. The other rules stay in force and the exit code is 3, or 2 with `--fail-closed`.
+
+## Text from others
+
+Commands, paths, keys and values of configuration files, and the output of checks can hold escape sequences that recolor or rewrite a terminal, and characters that turn text around or hide it from people but not from an agent. One function, `sanitize`, removes complete escape sequences, all other control characters, and marks for the direction of text. It is applied where such text comes in, so it holds for messages and for `--json`, and once more when anything is printed.
 
 ## Time
 
 - The reader of command lines, the rules and the pattern engine take time in proportion to the length of the input. The engine simulates an automaton. It never goes back in the text, also not for look-ahead and look-behind.
-- Nesting, variables, braces and pipelines have limits. Beyond them, the line is blocked as `too-complex`.
+- Nesting, variables, braces and pipelines have limits. Beyond them, the line is blocked as `too-complex`. That includes a variable that may have been set before the last 256.
+- Compiling a pattern has a limit too, for its size and for the work, so `((((){1000}){1000}){1000})` is refused at once.
 - Patterns also have a budget of time: 250 ms for all of yours together, 20 ms for those of a repository. A rule that runs out of it counts as undecided.
 - At most 16 MiB are read from stdin.
 
@@ -56,7 +61,8 @@ These hold with every flag, preset and file:
 - **Loading without showing.** `set -a; . ./.env; npm start` is allowed on purpose, and so is `docker run --env-file .env`. Programs need their configuration.
 - **Text computed in ways that nobody can follow.** `x=$(date +%s | ...); $x` is not evaluated. Simple cases such as `$(echo rm)` are.
 - **Programs that nobody has told it about.** There is a list of programs that start others, of interpreters and of database clients. Something new is seen only by its arguments.
-- **What the agent does not ask about.** The host decides which tools call the hook.
+- **What the agent does not ask about.** The host decides which tools call the hook, and what happens if the hook cannot be started. Antigravity goes on in that case.
+- **Text for a program that is running already.** Some agents can type into a shell or an interpreter that they have started before. Only the start is checked.
 - **A killed hook.** If the host kills `cmdgate verify` with KILL, checks that are running go on until they end.
 
 If the agent works with text from strangers, also run it in a container or a virtual machine, as a user without your credentials.

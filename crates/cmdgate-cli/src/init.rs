@@ -11,6 +11,7 @@ pub(crate) enum Host {
     Codex,
     Cursor,
     Gemini,
+    Antigravity,
     Generic,
 }
 
@@ -23,8 +24,9 @@ impl FromStr for Host {
             "codex" => Ok(Self::Codex),
             "cursor" => Ok(Self::Cursor),
             "gemini" => Ok(Self::Gemini),
+            "antigravity" => Ok(Self::Antigravity),
             "generic" => Ok(Self::Generic),
-            _ => Err("it is one of claude, codex, cursor, gemini, generic".to_owned()),
+            _ => Err("it is one of claude, codex, cursor, gemini, antigravity, generic".to_owned()),
         }
     }
 }
@@ -47,6 +49,10 @@ pub(crate) fn snippet(host: Host) -> (String, &'static str) {
         Host::Gemini => (
             include_str!("../assets/hosts/gemini.json"),
             "Merge this into ~/.gemini/settings.json, or .gemini/settings.json for one project.",
+        ),
+        Host::Antigravity => (
+            include_str!("../assets/hosts/antigravity.json"),
+            "Merge this into ~/.gemini/config/hooks.json, or .agents/hooks.json for one project.",
         ),
         Host::Generic => (
             include_str!("../assets/hosts/generic.sh"),

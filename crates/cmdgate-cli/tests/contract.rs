@@ -304,7 +304,14 @@ fn the_examples_in_the_readme_are_true() {
 #[test]
 fn hooks_of_every_agent_work() {
     let home = Home::new();
-    for host in ["claude", "codex", "cursor", "gemini", "generic"] {
+    for host in [
+        "claude",
+        "codex",
+        "cursor",
+        "gemini",
+        "antigravity",
+        "generic",
+    ] {
         let text = home.run(&["init", "--host", host]).out;
         if host != "generic" {
             let _: Value = serde_json::from_str(&text).unwrap();

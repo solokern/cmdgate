@@ -7,10 +7,11 @@
 
 use crate::{
     layer::{Entry, Layer},
-    place::{Places, show},
+    place::{Places, is_below, real, show},
     preset::Preset,
+    problems::Problems,
 };
-use cmdgate_core::{Author, Policy, repo, verify::Check};
+use cmdgate_core::{Author, Policy, repo, sanitize, verify::Check};
 use std::path::{Path, PathBuf};
 
 /// The name of the file in a repository.
@@ -32,9 +33,9 @@ pub(crate) struct Config {
     pub(crate) preset: Preset,
     pub(crate) allow: Vec<String>,
     pub(crate) checks: Vec<Check>,
-    /// Commands from a repository that nobody has said to trust.
+    /// Commands from a repository that nobody has said to trust, safe to show.
     pub(crate) not_trusted: Vec<String>,
-    pub(crate) problems: Vec<String>,
+    pub(crate) problems: Problems,
     pub(crate) places: Places,
     /// The top folder of the repository.
     pub(crate) root: Option<PathBuf>,
@@ -46,6 +47,11 @@ impl Config {
     /// Reads everything that matters for an agent that works in `cwd`.
     pub(crate) fn load(cwd: &Path, flags: &Flags<'_>) -> Self {
         let places = Places::find();
+        // Links in this path would hide which repository it is in.
+        let cwd = real(
+            &cwd.to_str()
+                .map_or(cwd.to_owned(), |cwd| places.expand(cwd)),
+        );
         let home = places.home.as_deref().and_then(Path::to_str);
         let mut config = Self {
             policy: Policy::new(home),
@@ -53,8 +59,8 @@ impl Config {
             allow: Vec::new(),
             checks: Vec::new(),
             not_trusted: Vec::new(),
-            problems: Vec::new(),
-            root: repo::root(cwd).map(Path::to_owned),
+            problems: Problems::default(),
+            root: repo::root(&cwd).map(Path::to_owned),
             files: Vec::new(),
             places,
         };
@@ -75,7 +81,7 @@ impl Config {
             config.add(layer, false);
         }
         if use_repository {
-            let folder = config.root.clone().unwrap_or_else(|| cwd.to_owned());
+            let folder = config.root.clone().unwrap_or(cwd);
             let layer = config.read(&folder.join(REPOSITORY_FILE), Author::Anybody, false);
             config.add(layer, is_trusted);
         }
@@ -86,9 +92,12 @@ impl Config {
             let layer = config.read(file, Author::User, true);
             config.add(layer, true);
         }
-        for folder in [&config.places.config, &config.places.state] {
-            if let Some(folder) = folder.as_deref().and_then(Path::to_str) {
-                config.policy.guard(folder);
+        let folders = [&config.places.config, &config.places.state];
+        for folder in folders.into_iter().flatten() {
+            for folder in [folder, &real(folder)] {
+                if let Some(folder) = folder.to_str() {
+                    config.policy.guard(folder);
+                }
             }
         }
         config
@@ -98,17 +107,32 @@ impl Config {
         let Some(file) = self.places.config_file() else {
             return Layer::default();
         };
-        // An environment variable could point into the repository that is being worked on. Only
-        // somebody whose whole home folder is a repository keeps this file in one.
-        let home = self.places.home.as_deref().unwrap_or(Path::new("/"));
-        let is_foreign = |root: &Path| file.starts_with(root) && !home.starts_with(root);
-        if self.root.as_deref().is_some_and(is_foreign) {
-            let why =
-                "is in the repository, so it cannot be the user's own. Is XDG_CONFIG_HOME set?";
-            self.problems.push(format!("{} {why}", show(&file)));
+        let before = real(&file);
+        if self.is_foreign(&before) {
+            let why = "leads into the repository, so it may not be the user's own. Keep it \
+                       somewhere else, and see where XDG_CONFIG_HOME and links point to";
+            self.problems.push(&format!("{} {why}", show(&file)));
             return Layer::default();
         }
-        self.read(&file, Author::User, false)
+        let layer = self.read(&file, Author::User, false);
+        if real(&file) != before {
+            let why = "was replaced while it was read";
+            self.problems.push(&format!("{} {why}", show(&file)));
+            return Layer::default();
+        }
+        layer
+    }
+
+    /// Whether a file, by its real path, came with the repository that is being worked on.
+    /// An environment variable or a link could point there. Only somebody whose home folder is the
+    /// repository keeps this file in one.
+    fn is_foreign(&self, file: &Path) -> bool {
+        let Some(root) = self.root.as_deref().filter(|root| is_below(file, root)) else {
+            return false;
+        };
+        let home = self.places.home.as_deref().map(real);
+        let is_root = |home: PathBuf| is_below(&home, root) && is_below(root, &home);
+        !home.is_some_and(is_root)
     }
 
     fn read(&mut self, file: &Path, author: Author, is_required: bool) -> Layer {
@@ -119,12 +143,12 @@ impl Config {
         let text = match cmdgate_core::read_config(file, author) {
             Ok(Some(text)) => text,
             Ok(None) if is_required => {
-                self.problems.push(format!("{name} does not exist"));
+                self.problems.push(&format!("{name} does not exist"));
                 return Layer::default();
             }
             Ok(None) => return Layer::default(),
             Err(why) => {
-                self.problems.push(format!("{name} {why}"));
+                self.problems.push(&format!("{name} {why}"));
                 return Layer::default();
             }
         };
@@ -141,7 +165,7 @@ impl Config {
             }
             match self.policy.allow(id) {
                 Ok(()) => self.allow.push(id.clone()),
-                Err(why) => self.problems.push(format!("allow: {why}")),
+                Err(why) => self.problems.push(&format!("allow: {why}")),
             }
         }
     }
@@ -172,7 +196,7 @@ impl Config {
             if is_here && runs_checks {
                 self.checks.push(check);
             } else if is_here {
-                self.not_trusted.push(check.command.as_str().to_owned());
+                self.not_trusted.push(sanitize(check.command.as_str()));
             }
         }
     }

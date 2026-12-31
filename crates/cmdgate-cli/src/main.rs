@@ -5,6 +5,7 @@
 mod args;
 mod bench;
 mod config;
+mod dialect;
 mod exit;
 mod init;
 mod json;
@@ -14,10 +15,12 @@ mod payload;
 mod place;
 mod preset;
 mod pretool;
+mod problems;
 mod show;
 mod verify;
 
 use args::Command;
+use dialect::Dialect;
 use exit::ALLOWED;
 use std::process::ExitCode;
 
@@ -45,14 +48,22 @@ fn main() -> ExitCode {
         Command::Verify(options) => options.fail_closed,
         _ => false,
     };
+    let is_stop = matches!(&command, Command::Verify(_));
     // The release build cannot unwind. This makes sure that a bug here lets nothing through.
     #[allow(
         clippy::exit,
         reason = "after a panic, `main` does not get to pick the code"
     )]
     std::panic::set_hook(Box::new(move |info| {
-        output::warn(&format!("this is a bug in cmdgate: {info}"));
-        std::process::exit(exit::undecided(fail_closed).into());
+        let why = format!("this is a bug in cmdgate: {info}");
+        output::warn(&why);
+        let code = exit::undecided(fail_closed);
+        let code = if wants_json {
+            code
+        } else {
+            Dialect::answer_failure(is_stop, &why, code)
+        };
+        std::process::exit(code.into());
     }));
     let result = match command {
         Command::Pretool(options) => pretool::run(options),
@@ -76,8 +87,9 @@ fn main() -> ExitCode {
         output::warn(&failure.message);
         if wants_json {
             output::print(&json::failure(&failure, code));
+            return code;
         }
-        code
+        Dialect::answer_failure(is_stop, &failure.message, code)
     });
     ExitCode::from(code)
 }

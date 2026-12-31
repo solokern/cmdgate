@@ -28,6 +28,7 @@ Stop JSON ──▶ git status ─▶ digest of the changes ─▶ the same as l
 | `regex` | Patterns with look-around in linear time |
 | `policy` | Which rules are on, and the order in which they speak |
 | `file` | Opens configuration files, which must be safe themselves |
+| `text` | Makes text from others safe to show |
 | `repo` | The top folder and the current branch, without starting `git` |
 | `verify` | Changes of a repository, commands without a shell, the state between two calls |
 | `proc` | Runs a program with a time limit, and ends its whole process group |
@@ -40,7 +41,7 @@ Stop JSON ──▶ git status ─▶ digest of the changes ─▶ the same as l
 
 **What it does not know stays unknown.** A variable without a value is kept as `$NAME`, a computed word as computed. Each rule decides what that means. `rm -rf "$DIR/"*` is blocked because `DIR` may be empty, and `rm -rf "$DIR"` is not.
 
-**Everything is linear, or has a limit.** An attacker can write the command line, and a hook that runs into its timeout lets the call through. So nested scripts are read from a budget, brace lists stop at 256 words, and only the last 256 variables are looked up. Reaching a limit sets `too_complex`, which is a rule of the floor. Nothing is cut off in silence.
+**Everything is linear, or has a limit.** An attacker can write the command line, and a hook that runs into its timeout lets the call through. So nested scripts are read from a budget, brace lists stop at 256 words, and only the last 256 variables are looked up. Reaching a limit sets `too_complex`, which is a rule of the floor. Nothing is cut off in silence: a variable that is not among those 256 may have been set before them, so asking for it reaches the limit too.
 
 **An engine of its own for patterns.** Deny rules need look-around ("`git push`, but not with `--dry-run`"), and common engines pay for that with backtracking. This one runs all alternatives side by side, and answers each look-around from a table that one pass over the text has filled in. It only has to say yes or no, so there are no captures and no greedy or lazy matches, and it stays small.
 
@@ -51,6 +52,10 @@ Stop JSON ──▶ git status ─▶ digest of the changes ─▶ the same as l
 **"Cannot tell" is an answer.** Most hosts treat every exit code but 2 as "go on". A guard that returns 2 for its own problems would hide them, so there is a separate code 3, and `--fail-closed` for hosts that do not know it. Wrong usage is 64 with or without that flag.
 
 **The state belongs to the changes, not to the time.** The digest covers the names and contents of all files that differ from the last commit that has passed. Committing does not change it, and going back to a state that has passed needs no new run.
+
+**An option hides the next word only if somebody has listed it.** `--exclude .env` is harmless and `--ignore-case .env` is not, and no program says which of its options take a value. `rules/options.rs` has a table of programs and options. Everything else is a switch, so what comes after it is checked.
+
+**One place knows how an agent wants its answer.** For most it is the exit code. Cursor also reads JSON, and Antigravity reads nothing else and ignores a hook that fails. `dialect` recognizes the agent by the fields of its input, also if that is broken, and even a panic is answered in its form.
 
 **The leader stays uncollected.** `waitid` with `WNOWAIT` says that a check has ended without freeing its process number. Only after the rest of the group is gone is it collected. Until then the number of the group cannot be given to somebody else, so no signal can hit a stranger.
 

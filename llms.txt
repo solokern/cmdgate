@@ -2,8 +2,8 @@
 
 > cmdgate is a command-line program for macOS and Linux, written in Rust, that AI coding agents call as a hook. Before each tool call it blocks destructive commands, secret reads and code piped from the internet into a shell. Before the agent stops, it runs the project's checks if files have changed. It reads a command line as a shell does, in linear time, and executes none of it.
 
-- Set up: `cmdgate init --host claude` (or `codex`, `cursor`, `gemini`, `generic`) prints hook settings to paste. It never edits files.
-- Hook before a tool call: `cmdgate pretool --fail-closed`, JSON on stdin. Accepts `{"tool_name": ..., "tool_input": {"command": ...}}`, `{"command": ...}` and file tools with `file_path`.
+- Set up: `cmdgate init --host claude` (or `codex`, `cursor`, `gemini`, `antigravity`, `generic`) prints hook settings to paste. It never edits files.
+- Hook before a tool call: `cmdgate pretool --fail-closed`, JSON on stdin. Accepts `{"tool_name": ..., "tool_input": {"command": ...}}`, `{"command": ...}`, file tools with `file_path`, and `{"toolCall": {"name": ..., "args": ...}}` of Antigravity, which gets `{"decision": "allow" | "deny"}` with exit code 0.
 - Try a command without running it: `cmdgate check --cmd '<command>'`.
 - Hook before the agent stops: `cmdgate verify`. Checks run without a shell and only if files have changed.
 - Exit codes: 0 allowed or passed, 2 blocked or failed, 3 cannot tell (`--fail-closed` makes that 2), 64 wrong usage.

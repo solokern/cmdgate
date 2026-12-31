@@ -8,8 +8,9 @@ use crate::{
     json, output,
     place::show,
     preset::STRICT,
+    problems::Problems,
 };
-use cmdgate_core::{RULES, Tier};
+use cmdgate_core::{RULES, Tier, sanitize};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -21,9 +22,9 @@ struct Body<'a> {
     files: Vec<String>,
     repository: Option<String>,
     rules: Vec<RuleBody>,
-    checks: Vec<&'a str>,
+    checks: Vec<String>,
     checks_not_trusted: &'a [String],
-    problems: &'a [String],
+    problems: &'a Problems,
 }
 
 #[derive(Serialize)]
@@ -54,7 +55,7 @@ pub(crate) fn run(as_json: bool) -> u8 {
         checks: config
             .checks
             .iter()
-            .map(|check| check.command.as_str())
+            .map(|check| sanitize(check.command.as_str()))
             .collect(),
         checks_not_trusted: &config.not_trusted,
         problems: &config.problems,

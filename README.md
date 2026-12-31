@@ -7,7 +7,7 @@
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](rust-toolchain.toml)
 
-It works as a `PreToolUse` hook, before each tool call, and as a `Stop` hook, which runs your tests before the agent says that it is done. One small Rust program for Claude Code, Codex CLI, Cursor, Gemini CLI and loops of your own, on macOS and Linux.
+It works as a `PreToolUse` hook, before each tool call, and as a `Stop` hook, which runs your tests before the agent says that it is done. One small Rust program for Claude Code, Codex CLI, Cursor, Gemini CLI, Antigravity and loops of your own, on macOS and Linux.
 
 ```
 $ cmdgate check --cmd 'cat .env'
@@ -78,9 +78,13 @@ One program of about 1 MB that needs nothing else. Every release has SHA-256 che
 | Codex CLI | `cmdgate init --host codex` | `~/.codex/hooks.json` |
 | Cursor | `cmdgate init --host cursor` | `~/.cursor/hooks.json` |
 | Gemini CLI | `cmdgate init --host gemini` | `~/.gemini/settings.json` |
+| Antigravity | `cmdgate init --host antigravity` | `~/.gemini/config/hooks.json` |
 | Your own loop | `cmdgate init --host generic` | Two lines of shell |
 
-Agents take exit code 2 as "blocked" and nearly every other failure as "go on". That is why the snippets have `--fail-closed`: with it, a broken configuration blocks too. `"onFailure": "block"` does the same if `cmdgate` cannot be started at all, and needs Claude Code 2.1.295 or later.
+Agents take exit code 2 as "blocked" and nearly every other failure as "go on". That is why the snippets have `--fail-closed`: with it, a broken configuration blocks too.
+
+- **Claude Code**: `"onFailure": "block"` also blocks if `cmdgate` cannot be started, ends with any other code or runs into the timeout. The [hooks reference](https://code.claude.com/docs/en/hooks) says which versions know it.
+- **Antigravity**: it reads JSON, and takes every exit code but 0 for a broken hook that has no say. So `cmdgate` answers `{"decision": "deny", "reason": ...}` with exit code 0 there, also if it cannot tell. If Antigravity cannot start `cmdgate`, the call goes through.
 
 Then tell the agent what a block means. `cmdgate agent-guide >> AGENTS.md` adds this:
 
@@ -142,7 +146,7 @@ Ordinary work is left alone: `rm -rf node_modules`, `git push --force-with-lease
 
 ## Configuration
 
-Your own file is `$XDG_CONFIG_HOME/cmdgate/config.toml`, or `~/Library/Application Support/cmdgate/config.toml` on macOS and `~/.config/cmdgate/config.toml` on Linux. Every setting is optional.
+Your own file is `$XDG_CONFIG_HOME/cmdgate/config.toml`, or `~/Library/Application Support/cmdgate/config.toml` on macOS and `~/.config/cmdgate/config.toml` on Linux. Every setting is optional. The file does not count if it is in the repository that the agent works in, also not through a link, because then it may have come with the repository.
 
 ```toml
 # floor: only the rules that are always on. strict: also publishing, deleting in the cloud, ...
@@ -189,7 +193,7 @@ reason = "Migrations only go forward here"
 run = "make test"
 ```
 
-It arrives with `git clone`, so it is not trusted. It can add rules, protected branches and proposals for checks. It cannot allow anything, change yours, or cost more than 20 ms per call. Its texts are shown as "the repository says", cut to 200 characters.
+It arrives with `git clone`, so it is not trusted. It can add rules, protected branches and proposals for checks. It cannot allow anything, change yours, or cost more than 20 ms per call. Its texts are shown as "the repository says", without escape sequences and cut to 200 characters.
 
 A mistake in either file never disarms anything. Every rule that can be read stays in force, the mistake is reported, and nothing counts as allowed until it is fixed. `cmdgate config --show` prints the result.
 
@@ -236,37 +240,39 @@ cmdgate agent-guide                             snippet for AGENTS.md, CLAUDE.md
 | `3` | Cannot tell: a broken or unsafe configuration file, or input that makes no sense |
 | `64` | Wrong usage. Never 2, because a typing mistake is not a verdict |
 
+Antigravity gets its answer as JSON and always the exit code 0, except for wrong usage and with `--json`.
+
 ## How fast is it?
 
 <!-- benches/run.sh -->
-A call takes 2.2 ms on an Apple Silicon laptop, and 1.9 ms of that is what macOS needs to start any program. Reading the command and checking all rules takes 0.004 ms. In a Linux container on the same laptop, a whole call takes less than 0.4 ms.
+A call takes 2.4 ms on an Apple Silicon laptop, and 1.8 ms of that is what macOS needs to start any program. Reading the command and checking all rules takes 0.004 ms. In a Linux container on the same laptop, a whole call takes less than 0.4 ms.
 
 ### One call
 
 | Hook | Fastest | Median | 95th percentile |
 | --- | ---: | ---: | ---: |
-| `/usr/bin/true`, a program that does nothing | 1.6 ms | 1.9 ms | 2.2 ms |
-| **`cmdgate pretool`** | 2.1 ms | 2.2 ms | 2.6 ms |
-| [`python_hook.py`](benches/python_hook.py), 12 patterns | 14.1 ms | 15.1 ms | 16.9 ms |
+| `/usr/bin/true`, a program that does nothing | 1.5 ms | 1.8 ms | 2.3 ms |
+| **`cmdgate pretool`** | 2.1 ms | 2.4 ms | 3.0 ms |
+| [`python_hook.py`](benches/python_hook.py), 12 patterns | 14.7 ms | 15.8 ms | 20.1 ms |
 
 ### Text that is made to be slow
 
 | Command line | Rules only, median |
 | --- | ---: |
 | an ordinary command | 0.004 ms |
-| 50,000 times `a` | 0.124 ms |
-| 64 KiB of quotes | 0.377 ms |
-| 64 KiB of commands | 4.700 ms |
+| 50,000 times `a` | 0.128 ms |
+| 64 KiB of quotes | 0.411 ms |
+| 64 KiB of commands | 4.651 ms |
 
 ### The pattern `^(a+)+$`
 
 | Program | Text | Time |
 | --- | --- | ---: |
-| cmdgate | 50,000 `a` and a `!` | 5.5 ms |
+| cmdgate | 50,000 `a` and a `!` | 13.3 ms |
 | Python `re` | 40 `a` and a `!` | stopped after 5 s |
 
-- Peak memory: 1.9 MB, and 2.3 MB for 50,000 characters
-- Binary: 961 KB, cmdgate 0.1.0, Darwin arm64, Python 3.10.9
+- Peak memory: 2.0 MB, and 2.4 MB for 50,000 characters
+- Binary: 993 KB, cmdgate 0.1.0, Darwin arm64, Python 3.10.9
 
 [How it is measured](benches/README.md). `cmdgate bench` does the same on your computer.
 

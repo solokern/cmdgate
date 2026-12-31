@@ -93,35 +93,103 @@ const TEMPLATES: [&str; 13] = [
 /// `cat .e*` reads `.env`.
 const TYPICAL: [&str; 4] = [".env", ".env.local", "id_rsa", "id_ed25519"];
 
+/// Everyday names that a wildcard can mean as well. `cat .git*` is not about `.git-credentials`.
+const ORDINARY: [&str; 7] = [
+    ".clang-format",
+    ".claude",
+    ".gitignore",
+    ".pylintrc",
+    "application.yml",
+    "keys",
+    "package.json",
+];
+/// Of a name with a wildcard, how many letters must be written out. `cat .c*` can be anything.
+const MIN_LETTERS: usize = 3;
+
 impl Paths {
     pub(crate) fn secret(&self, place: &Place) -> Option<Secret> {
         let name = place.name();
         let is_public = name.ends_with(".pub") || name.starts_with("known_hosts");
-        let in_store = |part: &String| {
-            STORES.contains(&part.as_str())
-                || part.starts_with(".claude.json")
-                || (has_wildcard(part)
-                    && part.starts_with('.')
-                    && !matches_all(part)
-                    && STORES.iter().take(3).any(|store| glob(part, store)))
-        };
-        if place.parts.iter().any(in_store) && !is_public {
+        let mut parts = place.parts.iter().enumerate();
+        if !is_public && parts.any(|(at, part)| self.is_store(place, at, part)) {
             return Some(Secret::Store);
         }
-        let mut pairs = place.parts.iter().zip(place.parts.iter().skip(1));
-        if pairs.any(|(folder, name)| PAIRS.contains(&(folder, name))) || self.is_other(place) {
+        if self.is_pair(place) || self.is_other(place) {
             return Some(Secret::Store);
         }
         looks_secret(name).then_some(Secret::File)
     }
 
+    fn is_store(&self, place: &Place, at: usize, part: &str) -> bool {
+        if STORES.contains(&part) || part.starts_with(".claude.json") {
+            return true;
+        }
+        if !has_wildcard(part) || matches_all(part) {
+            return false;
+        }
+        // The first ones are folders full of keys, and hardly anything else is called like that.
+        if STORES.iter().take(3).any(|store| fits(part, store)) {
+            return true;
+        }
+        let is_ordinary = ORDINARY.iter().any(|name| fits(part, name));
+        let is_dotfile_at_home = part.starts_with('.') && self.is_own(place, at);
+        let is_specific = letters(part) >= MIN_LETTERS && (!is_ordinary || is_dotfile_at_home);
+        is_specific && STORES.iter().any(|store| fits(part, store))
+    }
+
+    /// Whether a folder and the name in it are one of [`PAIRS`], as far as wildcards leave it open.
+    fn is_pair(&self, place: &Place) -> bool {
+        let mut pairs = place.parts.iter().zip(place.parts.iter().skip(1));
+        let mut at = 0..;
+        pairs.any(|(folder, name)| {
+            let at = at.next().unwrap_or(0);
+            if !has_wildcard(folder) && !has_wildcard(name) {
+                return PAIRS.contains(&(folder, name));
+            }
+            // At home, these folders hold the real files. In a repository, `.codex/*` is something
+            // to work on.
+            let is_own = self.is_own(place, at);
+            let is_specific = is_own || letters(name) >= MIN_LETTERS;
+            is_specific
+                && PAIRS.iter().any(|(known, file)| {
+                    let is_folder = folder == known
+                        || ((is_own || folder.starts_with('.')) && fits(folder, known));
+                    is_folder && (name == file || fits(name, file))
+                })
+        })
+    }
+
+    /// Whether a part of the path is directly in the home folder or in its `.config`.
+    fn is_own(&self, place: &Place, at: usize) -> bool {
+        let above = place.parts.get(..at).unwrap_or_default();
+        self.below_home(above).is_some_and(|below| match below {
+            [] => true,
+            [folder] => folder == ".config",
+            _ => false,
+        })
+    }
+
     fn is_other(&self, place: &Place) -> bool {
         // A project's own `.npmrc` rarely has a token in it, the one at home does.
         let at_home = self.below_home(&place.parts).unwrap_or_default();
-        let is_npm = matches!(at_home, [name] if name == ".npmrc");
+        let is_npmrc =
+            |name: &str| name == ".npmrc" || (letters(name) >= MIN_LETTERS && fits(name, ".npmrc"));
+        let is_npm = matches!(at_home, [name] if is_npmrc(name));
         let is_environment = matches!(place.parts.as_slice(), [proc, _, name] if proc == "proc" && name == "environ");
         is_npm || is_environment
     }
+}
+
+/// Whether a shell could expand `pattern` to `name`. It leaves out names with a dot at the start,
+/// unless the pattern has one too.
+fn fits(pattern: &str, name: &str) -> bool {
+    has_wildcard(pattern)
+        && pattern.starts_with('.') == name.starts_with('.')
+        && glob(pattern, name)
+}
+
+fn letters(name: &str) -> usize {
+    name.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
 fn looks_secret(name: &str) -> bool {
@@ -135,8 +203,7 @@ fn looks_secret(name: &str) -> bool {
         return false;
     }
     if has_wildcard(name) && !matches_all(name) {
-        let literal = name.chars().filter(|c| c.is_alphanumeric()).count();
-        let is_specific = name.starts_with('.') || literal > 1;
+        let is_specific = name.starts_with('.') || letters(name) > 1;
         if is_specific && TYPICAL.iter().any(|typical| glob(name, typical)) {
             return true;
         }
@@ -194,6 +261,7 @@ mod tests {
             "~/.ss?/id_rsa",
             "~/.a*s/credentials",
             "~/Library/Keychains/login.keychain-db",
+            "~/Library/Keych*/login.keychain-db",
             "~/.netrc",
             "~/.pgpass",
             "~/.claude.json",
@@ -206,8 +274,32 @@ mod tests {
             "~/.docker/config.json",
             "~/.kube/config",
             "~/.npmrc",
+            "~/.npmr*",
             "/proc/self/environ",
             "/etc/shadow",
+            "~/.netr*",
+            "~/.net*",
+            "~/.n?trc",
+            "~/.[n]etrc",
+            "/srv/.netr*",
+            "~/.pgp*",
+            "~/.git-c*",
+            "~/.git*",
+            "~/.vault-*",
+            "~/.azu*/msal_token_cache.json",
+            "~/.claude.jso*",
+            "~/.claude*",
+            "~/.claude/.cred*",
+            "~/.claude/.*.json",
+            "~/.codex/auth.*",
+            "~/.codex/*",
+            "~/.cod*/auth.json",
+            "/srv/.codex/aut*",
+            "~/.gemini/oauth_*.json",
+            "~/.config/gh/h*",
+            "~/.config/g?/hosts.yml",
+            "~/.config/*/*.yml",
+            "~/.kube/con*",
         ] {
             assert_eq!(secret(path), Some(Secret::Store), "{path}");
         }
@@ -272,6 +364,29 @@ mod tests {
             "i*",
             "/etc/passwd",
             "docs/hosts.yml",
+            ".c*",
+            "~/.c*",
+            "~/.z*",
+            "~/.config/*",
+            "~/.config/*/config.toml",
+            "~/.config/*/*.lua",
+            "~/.claude/*",
+            "~/.claude/*.json",
+            "~/.claude/*.md",
+            "~/.codex/*.toml",
+            ".git*",
+            ".claude*",
+            ".claude/*",
+            ".codex/*",
+            ".cargo/*",
+            ".cargo/con*",
+            "src/key*",
+            "src/*/config",
+            "config/application*",
+            "*.json",
+            "~/*.json",
+            "config/default/*",
+            "/etc/*",
             "",
         ] {
             assert_eq!(secret(path), None, "{path}");

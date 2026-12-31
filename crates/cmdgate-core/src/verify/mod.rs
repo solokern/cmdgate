@@ -11,7 +11,7 @@ mod state;
 
 pub use command::CheckCommand;
 
-use crate::sha256::Sha256;
+use crate::{sanitize, sanitize_lines, sha256::Sha256};
 use changes::Changes;
 use command::Ended;
 use state::{State, Store};
@@ -59,7 +59,7 @@ pub enum Outcome {
         command: String,
         /// Its exit code, or 128 + n for signal n.
         code: i32,
-        /// The end of what it has printed.
+        /// The end of what it has printed, without colors and other escape sequences.
         output: String,
     },
     /// A check was stopped because it took too long.
@@ -168,7 +168,7 @@ pub fn verify(
 
 fn run(due: &[&Check], root: &Path, passed: &mut Vec<(String, Duration)>) -> Outcome {
     for check in due {
-        let command = check.command.as_str().to_owned();
+        let command = sanitize(check.command.as_str());
         let start = Instant::now();
         match check.command.run(root, check.limit) {
             Ended::Exited { code: 0, .. } => passed.push((command, start.elapsed())),
@@ -176,7 +176,7 @@ fn run(due: &[&Check], root: &Path, passed: &mut Vec<(String, Duration)>) -> Out
                 return Outcome::Failed {
                     command,
                     code,
-                    output,
+                    output: sanitize_lines(&output),
                 };
             }
             Ended::TimedOut => {

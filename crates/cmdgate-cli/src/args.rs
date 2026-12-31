@@ -7,6 +7,7 @@ use crate::{
     init::Host,
     preset::Preset,
 };
+use cmdgate_core::sanitize;
 use std::{
     ffi::{OsStr, OsString},
     path::PathBuf,
@@ -204,7 +205,7 @@ fn common(arg: &OsStr) -> Result<Command> {
 }
 
 fn unknown(arg: &OsStr) -> Failure {
-    let arg = arg.display();
+    let arg = sanitize(&arg.to_string_lossy());
     Failure::usage(format!("unexpected {arg:?}. See cmdgate --help"))
 }
 

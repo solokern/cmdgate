@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 /// One shorthand class.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Class {
@@ -40,7 +42,8 @@ impl Item {
 #[derive(Clone, Debug)]
 pub(super) struct Set {
     pub(super) ascii: u128,
-    items: Vec<Item>,
+    /// Shared, because `[...]{1000}` has a thousand copies of the set.
+    items: Arc<[Item]>,
     negated: bool,
     ignore_case: bool,
 }
@@ -49,7 +52,7 @@ impl Set {
     pub(super) fn new(items: Vec<Item>, negated: bool, ignore_case: bool) -> Self {
         let mut set = Self {
             ascii: 0,
-            items,
+            items: items.into(),
             negated,
             ignore_case,
         };

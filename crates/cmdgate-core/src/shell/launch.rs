@@ -40,7 +40,15 @@ const fn runner(name: &'static str, verb: &'static str) -> Launcher {
     Launcher {
         name,
         verb,
-        options: &["-p", "--package", "-c", "--filter", "-F", "--with"],
+        options: &[
+            "-p",
+            "--package",
+            "-c",
+            "--filter",
+            "-F",
+            "--with",
+            "--env-file",
+        ],
         skip: 0,
     }
 }
@@ -88,6 +96,7 @@ const LAUNCHERS: &[Launcher] = &[
     launcher("screen", &["-S", "-dmS", "-c", "-t"], 0),
     launcher("strace", &["-o", "-e", "-p", "-s"], 0),
     launcher("arch", &[], 0),
+    launcher("xcrun", &["--sdk", "-sdk", "--toolchain", "-toolchain"], 0),
     launcher("npx", &["-p", "--package"], 0),
     launcher("bunx", &["-p", "--package"], 0),
     launcher("pnpx", &["-p", "--package"], 0),

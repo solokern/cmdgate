@@ -1,0 +1,11 @@
+{
+  "cmdgate": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "cmdgate pretool --fail-closed" }]
+      }
+    ],
+    "Stop": [{ "type": "command", "command": "cmdgate verify", "timeout": 600 }]
+  }
+}

@@ -2,7 +2,7 @@ cmdgate - asks the rules before an AI agent runs a command, and the tests before
 
   cmdgate pretool [options]      PreToolUse hook, reads JSON on stdin (alias: check)
   cmdgate verify [options]       Stop hook, runs your checks if files have changed
-  cmdgate init [--host <name>]   hook settings to paste: claude, codex, cursor, gemini, generic
+  cmdgate init [--host <name>]   settings for claude, codex, cursor, gemini, antigravity, generic
   cmdgate test --rule-file <file> --cmd <line>    try deny rules on one line
   cmdgate config --show          rules in force, and where they come from
   cmdgate bench [--runs <n>]     how long the hook takes on this computer

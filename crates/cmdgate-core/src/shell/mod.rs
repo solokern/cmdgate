@@ -97,6 +97,13 @@ impl Command {
         differs.then(|| join(&self.words, Word::raw))
     }
 
+    /// It is the start of `[[ a && b ]]`, which goes on in the next command.
+    pub(crate) fn opens_test(&self) -> bool {
+        let is_start = |word: &Word| word.text == "[[" && !word.quoted;
+        let is_end = |word: &Word| word.text == "]]";
+        self.words.first().is_some_and(is_start) && !self.words.last().is_some_and(is_end)
+    }
+
     /// The files that `<` puts on its standard input.
     pub(crate) fn reads(&self) -> impl Iterator<Item = &Word> {
         let reads = self.redirects.iter().filter(|r| r.flow == Flow::Read);

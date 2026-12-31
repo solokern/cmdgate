@@ -109,11 +109,18 @@ pub(super) fn force_push(scene: &Scene<'_>, step: Step<'_>) -> Option<Finding> {
         return Some(Finding::new(&FORCE_PUSH, "It would overwrite every branch"));
     }
     let with_value = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
-    let mut refs = operands(git.args, &with_value).skip(1).peekable();
-    if forces && refs.peek().is_none() {
-        return overwrites(scene, current(scene, step, &git).as_deref());
+    let words: Vec<_> = operands(git.args, &with_value).collect();
+    if forces
+        && words.len() < 2
+        && let Some(found) = overwrites(scene, current(scene, step, &git).as_deref())
+    {
+        return Some(found);
     }
-    for word in refs {
+    // The first word is the remote. With `--repo origin main`, somebody means a branch, whatever Git
+    // makes of it. It also takes `--rep` for that option.
+    let mut before_dashes = git.args.iter().take_while(|word| word.text != "--");
+    let has_remote = before_dashes.any(|word| word.text.starts_with("--rep"));
+    for word in words.into_iter().skip(usize::from(!has_remote)) {
         let is_forced = forces || word.text.starts_with('+');
         let spec = word.text.trim_start_matches('+');
         let (source, target) = spec.rsplit_once(':').unwrap_or((spec, spec));

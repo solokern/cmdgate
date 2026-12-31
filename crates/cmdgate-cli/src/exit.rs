@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use cmdgate_core::sanitize_lines;
+
 /// Nothing speaks against it.
 pub(crate) const ALLOWED: u8 = 0;
 /// A rule applies, or a check has failed.
@@ -43,7 +45,7 @@ impl Kind {
     }
 }
 
-/// An error on its way to the user.
+/// An error on its way to the user. Its message can quote anything, so it is made safe to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
     pub(crate) kind: Kind,
@@ -56,14 +58,14 @@ impl Failure {
     pub(crate) fn usage(message: impl Into<String>) -> Self {
         Self {
             kind: Kind::Usage,
-            message: message.into(),
+            message: sanitize_lines(&message.into()),
         }
     }
 
     pub(crate) fn undecided(message: impl Into<String>) -> Self {
         Self {
             kind: Kind::Undecided,
-            message: message.into(),
+            message: sanitize_lines(&message.into()),
         }
     }
 }

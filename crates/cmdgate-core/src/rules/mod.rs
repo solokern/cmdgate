@@ -9,6 +9,7 @@ mod critical;
 mod env;
 mod git;
 mod network;
+mod options;
 mod protect;
 mod secrets;
 mod sql;
@@ -17,6 +18,7 @@ mod system;
 use crate::{
     path::{Paths, Place},
     shell::{self, Command, Script, Word},
+    text::shorten,
 };
 use std::cell::{Cell, RefCell};
 
@@ -394,9 +396,5 @@ fn operands<'w>(args: &'w [Word], with_value: &'w [&str]) -> impl Iterator<Item 
 
 /// Shortens what a message quotes.
 fn quote(text: &str) -> String {
-    let mut shown: String = text.chars().filter(|c| !c.is_control()).take(80).collect();
-    if shown.len() < text.len() {
-        shown.push_str("...");
-    }
-    format!("`{shown}`")
+    format!("`{}`", shorten(text, 80))
 }

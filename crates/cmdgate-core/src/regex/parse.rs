@@ -38,6 +38,13 @@ pub(super) enum Node {
     Look(usize, bool),
 }
 
+impl Node {
+    /// It matches nothing but the empty text, as `()` and `a{0}` do.
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Cat(nodes) if nodes.is_empty())
+    }
+}
+
 /// The body of a lookaround.
 #[derive(Clone, Debug)]
 pub(super) struct Look {
@@ -144,7 +151,10 @@ impl Parser<'_> {
         let mut nodes = Vec::new();
         while let Some(c) = self.peek().filter(|c| !matches!(c, '|' | ')')) {
             if let Some(atom) = self.atom(c)? {
-                nodes.push(self.repeated(atom)?);
+                let node = self.repeated(atom)?;
+                if !node.is_empty() {
+                    nodes.push(node);
+                }
             }
         }
         Ok(Node::Cat(nodes))
@@ -331,7 +341,7 @@ impl Parser<'_> {
         };
         // The sign, or the brace that `counts` stopped at.
         self.next();
-        if matches!(atom, Node::Assert(_) | Node::Look(..)) {
+        if matches!(atom, Node::Assert(_) | Node::Look(..)) || atom.is_empty() {
             return self.fail("nothing to repeat");
         }
         // Lazy or greedy, the answer to "does it match" is the same.
@@ -339,6 +349,9 @@ impl Parser<'_> {
         let is_count = self.peek() == Some('{') && self.counts()?.is_some();
         if is_count || matches!(self.peek(), Some('*' | '+' | '?')) {
             return self.fail("repeats a repetition, use a group");
+        }
+        if max == Some(0) {
+            return Ok(Node::Cat(Vec::new()));
         }
         Ok(Node::Repeat {
             node: Box::new(atom),
@@ -349,8 +362,15 @@ impl Parser<'_> {
 
     /// `{2}`, `{2,}` or `{2,5}`, up to the closing brace. Any other brace is a plain character.
     fn counts(&mut self) -> Parsed<Option<(u32, Option<u32>)>> {
-        let ahead = self.ahead();
-        let Some((inside, _)) = ahead.get(1..).and_then(|rest| rest.split_once('}')) else {
+        // Only as far as it can be a count. Looking for the brace in all of the rest, once for each
+        // `{`, would take the square of the length.
+        let ahead = self.ahead().get(1..).unwrap_or_default();
+        let is_part = |c: char| c.is_ascii_digit() || c == ',';
+        let length = ahead.find(|c| !is_part(c)).unwrap_or(ahead.len());
+        let Some((inside, true)) = ahead
+            .split_at_checked(length)
+            .map(|(inside, after)| (inside, after.starts_with('}')))
+        else {
             return Ok(None);
         };
         let (low, high) = inside.split_once(',').unwrap_or((inside, inside));
@@ -361,7 +381,6 @@ impl Parser<'_> {
         let number = |s: &str| s.parse().ok().filter(|n| *n <= MAX_REPEAT);
         let min = number(low);
         let max = (!high.is_empty()).then(|| number(high));
-        let length = inside.len();
         let (Some(min), None | Some(Some(_))) = (min, max) else {
             return self.fail(format!("a repetition can have at most {MAX_REPEAT} rounds"));
         };

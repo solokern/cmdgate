@@ -53,6 +53,7 @@ mod secret;
 mod sha256;
 mod shell;
 mod sys;
+mod text;
 pub mod verify;
 
 pub use file::{Author, read_config};
@@ -60,3 +61,4 @@ pub use policy::{Action, Block, DenyRule, Origin, Policy, Subject, Verdict, comm
 pub use regex::{Budget, Exhausted, PatternError, Regex};
 pub use rules::{RULES, Rule, Tier};
 pub use sys::user_id;
+pub use text::{sanitize, sanitize_lines, shorten};

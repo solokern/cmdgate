@@ -2,9 +2,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::preset::Preset;
+use crate::{preset::Preset, problems::Problems};
 use cmdgate_core::{
-    Author, DenyRule, Origin, Regex, Subject,
+    Author, DenyRule, Origin, Regex, Subject, sanitize, shorten,
     verify::{Check, CheckCommand},
 };
 use std::time::Duration;
@@ -17,6 +17,8 @@ const MAX_RULES: usize = 32;
 const MAX_PATTERN: usize = 512;
 const MAX_SIZE: usize = 4096;
 const MAX_TEXT: usize = 200;
+const MAX_PROBLEMS: usize = 10;
+const MAX_ID: usize = 64;
 
 /// What a file says. All of it is optional.
 #[derive(Debug, Default)]
@@ -40,29 +42,25 @@ pub(crate) struct Entry {
 
 impl Layer {
     /// Takes everything that makes sense, and adds the rest to `problems`.
-    pub(crate) fn parse(
-        text: &str,
-        name: &str,
-        author: Author,
-        problems: &mut Vec<String>,
-    ) -> Self {
-        let table: Table = match text.parse() {
-            Ok(table) => table,
-            Err(e) => {
-                let e = e.to_string();
-                problems.push(format!("{name} is not valid TOML: {}", e.trim()));
-                return Self::default();
-            }
-        };
-        let mut layer = Self::default();
+    pub(crate) fn parse(text: &str, name: &str, author: Author, problems: &mut Problems) -> Self {
         let mut reader = Reader {
             name,
             author,
-            problems,
+            problems: Problems::default(),
         };
-        for (key, value) in table {
-            layer.set(&key, value, &mut reader);
+        let mut layer = Self::default();
+        match text.parse::<Table>() {
+            Ok(table) => {
+                for (key, value) in table {
+                    layer.set(&key, value, &mut reader);
+                }
+            }
+            Err(e) => reader.not_toml(text, &e),
         }
+        if author == Author::Anybody {
+            reader.problems.truncate(MAX_PROBLEMS);
+        }
+        problems.append(reader.problems);
         layer
     }
 
@@ -114,12 +112,38 @@ impl Layer {
 struct Reader<'a> {
     name: &'a str,
     author: Author,
-    problems: &'a mut Vec<String>,
+    problems: Problems,
 }
 
 impl Reader<'_> {
     fn problem(&mut self, key: &str, why: &str) {
-        self.problems.push(format!("{}: `{key}` {why}", self.name));
+        let name = self.name;
+        let (key, why) = (self.quote(key), self.quote(why));
+        self.problems.push(&format!("{name}: `{key}` {why}"));
+    }
+
+    /// Text that goes to the agent. A repository must not get room for a story.
+    fn quote(&self, text: &str) -> String {
+        match self.author {
+            Author::Anybody => shorten(text, MAX_TEXT),
+            Author::User => sanitize(text),
+        }
+    }
+
+    fn not_toml(&mut self, text: &str, error: &toml::de::Error) {
+        let name = self.name;
+        // The whole message shows the line, which helps nobody but the owner of the file.
+        let why = match self.author {
+            Author::User => error.to_string(),
+            Author::Anybody => {
+                let start = error.span().map_or(0, |span| span.start);
+                let before = text.get(..start).unwrap_or_default();
+                let line = before.matches('\n').count() + 1;
+                format!("line {line}: {}", self.quote(error.message()))
+            }
+        };
+        self.problems
+            .push(&format!("{name} is not valid TOML: {}", why.trim()));
     }
 
     fn string(&mut self, key: &str, value: Value) -> Option<String> {
@@ -194,10 +218,7 @@ impl Reader<'_> {
         };
         let mut text = |key: &str| {
             let text = self.take(&mut table, &entry, key).unwrap_or_default();
-            // It goes to the agent. A repository must not get room for a story.
-            let is_shown = |c: &char| !is_foreign || !c.is_control();
-            let most = if is_foreign { MAX_TEXT } else { usize::MAX };
-            text.chars().filter(is_shown).take(most).collect::<String>()
+            self.quote(&text)
         };
         let (reason, hint) = (text("reason"), text("hint"));
         let pattern = self.take(&mut table, &entry, "pattern");
@@ -224,7 +245,7 @@ impl Reader<'_> {
             }
         };
         let reason = if reason.is_empty() {
-            format!("It matches the pattern {}", pattern.as_str())
+            self.quote(&format!("It matches the pattern {}", pattern.as_str()))
         } else {
             reason
         };
@@ -234,7 +255,7 @@ impl Reader<'_> {
             Origin::User
         };
         Some(DenyRule {
-            id: id.chars().filter(|c| !c.is_control()).take(64).collect(),
+            id: sanitize(&id).chars().take(MAX_ID).collect(),
             pattern,
             subject,
             reason,
@@ -280,7 +301,9 @@ impl Reader<'_> {
                 Some(Entry { repo, check })
             }
             Err(why) => {
-                self.problems.push(format!("{}: {entry}: {why}", self.name));
+                let name = self.name;
+                let why = self.quote(&why);
+                self.problems.push(&format!("{name}: {entry}: {why}"));
                 None
             }
         }

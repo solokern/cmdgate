@@ -10,6 +10,7 @@
 
 mod access;
 mod destructive;
+mod options;
 
 use cmdgate_core::{Action, Policy};
 
@@ -42,6 +43,36 @@ fn allows(lines: &[&str]) {
 fn unreadable_commands() {
     let deep = "echo $(".repeat(50) + "rm" + &")".repeat(50);
     blocks("too-complex", &[&deep]);
+}
+
+/// Whatever does not fit into memory is reported, and never forgotten in silence.
+#[test]
+fn a_value_cannot_be_pushed_out() {
+    let filler = |count: usize| {
+        let names: Vec<_> = (1..=count).map(|i| format!("a{i}=1; ")).collect();
+        names.concat()
+    };
+    let many = filler(256);
+    blocks(
+        "too-complex",
+        &[
+            &format!("X=/; {many}rm -rf \"$X\""),
+            &format!("X=.env; {many}cat \"$X\""),
+            &format!("X=.env; {many}{many}cat \"$X\""),
+            &("cd /; ".to_owned() + &"cd very-long-name; ".repeat(600) + "rm -rf *"),
+        ],
+    );
+    let some = filler(200);
+    blocks("critical-path", &[&format!("X=/; {some}rm -rf \"$X\"")]);
+    blocks("secret-read", &[&format!("X=.env; {some}cat \"$X\"")]);
+    // Going back and forth is no reason to lose the folder.
+    let back_and_forth = "cd /; ".to_owned() + &"cd .; cd a; cd ..; ".repeat(600) + "rm -rf *";
+    blocks("critical-path", &[&back_and_forth]);
+    allows(&[
+        &format!("{many}echo \"$a200\""),
+        &format!("{some}echo \"$OTHER\""),
+        &("cd web; npm ci; cd ..; ".repeat(100) + "ls"),
+    ]);
 }
 
 #[test]

@@ -9,11 +9,15 @@
     reason = "these names are in lower case already"
 )]
 
-use super::{Finding, SECRET_READ, SECRET_WRITE, Scene, Settings, Step, operands, protect, quote};
+use super::{
+    Finding, SECRET_READ, SECRET_WRITE, Scene, Settings, Step, operands,
+    options::{self, Value},
+    protect, quote,
+};
 use crate::{
     path::{Paths, Place, glob},
     secret::Secret,
-    shell::{Word, literals, options_end},
+    shell::{Command, Word, literals, options_end},
 };
 use std::path::Path;
 
@@ -65,8 +69,7 @@ const HARMLESS: [&str; 45] = [
     "vercel",
     "wc",
 ];
-/// They print the files in their arguments. None of their one-letter options takes a file that
-/// would not be printed.
+/// They print the files in their arguments.
 const PRINTERS: [&str; 34] = [
     "awk", "bat", "batcat", "cat", "cp", "cut", "diff", "egrep", "fgrep", "fold", "gawk", "ggrep",
     "grep", "gsed", "head", "hexdump", "jq", "less", "more", "mv", "nl", "od", "paste", "rev",
@@ -77,22 +80,6 @@ const WITH_PATTERN: [&str; 14] = [
     "ack", "ag", "awk", "egrep", "fgrep", "gawk", "ggrep", "grep", "gsed", "jq", "perl", "rg",
     "sed", "yq",
 ];
-/// The value of an option with such a name is used, not shown: `--env-file`, `--cacert`.
-const HARMLESS_OPTIONS: [&str; 12] = [
-    "env-file",
-    "env-path",
-    "dotenv",
-    "exclude",
-    "ignore",
-    "cert",
-    "key",
-    "identity",
-    "secret",
-    "kubeconfig",
-    "message",
-    "netrc",
-];
-const HARMLESS_SHORT: [&str; 7] = ["-e", "-m", "-o", "-out", "-keyout", "--output", "-E"];
 const HARMLESS_GIT: [&str; 14] = [
     "check-ignore",
     "checkout",
@@ -158,9 +145,9 @@ pub(super) fn check(scene: &Scene<'_>, step: Step<'_>) -> Option<Finding> {
     if let Some(word) = command.reads().find(|word| is_secret(&word.text).is_some()) {
         return Some(read(&word.text));
     }
-    let is_store = |word: &&Word| is_secret(&word.text) == Some(Secret::Store);
-    if let Some(word) = protect::written(step).into_iter().find(is_store) {
-        return Some(write(&word.text));
+    let is_store = |file: &&str| is_secret(file) == Some(Secret::Store);
+    if let Some(file) = protect::written(step).into_iter().find(is_store) {
+        return Some(write(file));
     }
     if command.is_wrapper {
         return None;
@@ -175,9 +162,12 @@ pub(super) fn check(scene: &Scene<'_>, step: Step<'_>) -> Option<Finding> {
             return Some(read(text));
         }
     }
-    let shown = shown(step);
+    let shown = shown(scene, step);
+    // `cat` opens nothing on the web, but a folder can have the name `https:`.
+    let has_addresses = !PRINTERS.contains(&step.program) || WITH_PATTERN.contains(&step.program);
     for word in &shown {
-        if let Some(part) = parts(&word.text).find(|part| is_secret(part).is_some()) {
+        if let Some(part) = parts(&word.text, has_addresses).find(|part| is_secret(part).is_some())
+        {
             return Some(read(part));
         }
     }
@@ -185,18 +175,18 @@ pub(super) fn check(scene: &Scene<'_>, step: Step<'_>) -> Option<Finding> {
 }
 
 /// The arguments whose content the program may show or send somewhere.
-fn shown(step: Step<'_>) -> Vec<&Word> {
+fn shown<'w>(scene: &Scene<'_>, step: Step<'w>) -> Vec<&'w Word> {
     let args = step.command.args();
     let first = args.first().map_or("", |word| word.text.as_str());
-    let is_test = step.program.starts_with('-') || args.last().is_some_and(|w| w.text == "]]");
-    if HARMLESS.contains(&step.program) || is_test || only_names(step) {
+    if HARMLESS.contains(&step.program) || is_test(scene, step) || only_names(step) {
         return Vec::new();
     }
+    let mut verb = "";
     let is_harmless = match step.program {
         "git" => {
-            let verb = options_end(args, &["-C", "-c", "--git-dir", "--work-tree"], false);
-            let rest = args.get(verb..).unwrap_or_default();
-            let verb = rest.first().map_or("", |word| word.text.as_str());
+            let start = options_end(args, &["-C", "-c", "--git-dir", "--work-tree"], false);
+            let rest = args.get(start..).unwrap_or_default();
+            verb = rest.first().map_or("", |word| word.text.as_str());
             let shows = |word: &Word| matches!(word.text.as_str(), "-p" | "-u" | "--patch");
             HARMLESS_GIT.contains(&verb) || (verb == "log" && !rest.iter().any(shows))
         }
@@ -210,19 +200,23 @@ fn shown(step: Step<'_>) -> Vec<&Word> {
     let has_pattern = WITH_PATTERN.contains(&step.program) && !args.iter().any(gives_pattern);
     let mut patterns = usize::from(has_pattern);
     let mut skips_next = false;
+    let mut only_operands = false;
     let mut shown = Vec::new();
     for word in args {
         let text = word.text.as_str();
         if std::mem::take(&mut skips_next) {
             continue;
         }
-        if text.len() > 1 && text.starts_with('-') {
-            let (name, value) = text.split_once('=').unwrap_or((text, ""));
-            let is_harmless = is_harmless_option(step.program, name);
-            if !is_harmless {
-                shown.push(word);
-            } else if value.is_empty() {
-                skips_next = !is_printer || name.starts_with("--");
+        if text == "--" && !only_operands {
+            // `npm start -- --env-file .env` hands the rest to a script, options included.
+            only_operands = !matches!(step.program, "bun" | "npm" | "pnpm" | "yarn");
+            continue;
+        }
+        if text.len() > 1 && text.starts_with('-') && !only_operands {
+            match options::value(step, verb, text) {
+                Value::None => shown.push(word),
+                Value::Inside => {}
+                Value::Next => skips_next = true,
             }
             continue;
         }
@@ -256,6 +250,25 @@ fn shown(step: Step<'_>) -> Vec<&Word> {
     shown
 }
 
+/// `[[ -e a && -r .env ]]` and `[[ $x || $y == .env ]]` arrive as two commands each. The second one
+/// looks as if `-r` or the value of `$y` were a program.
+fn is_test(scene: &Scene<'_>, step: Step<'_>) -> bool {
+    if step.program.starts_with('-') {
+        return true;
+    }
+    let compares = match step.command.args() {
+        [sign, _, end] if end.text == "]]" => {
+            let sign = sign.text.as_str();
+            matches!(sign, "=" | "==" | "!=" | "=~" | "-ef" | "-nt" | "-ot")
+        }
+        _ => false,
+    };
+    let before = scene.script.commands.get(..step.index).unwrap_or_default();
+    compares
+        && !PRINTERS.contains(&step.program)
+        && before.iter().rev().take(16).any(Command::opens_test)
+}
+
 fn gives_pattern(word: &Word) -> bool {
     let text = word.text.as_str();
     matches!(
@@ -265,29 +278,16 @@ fn gives_pattern(word: &Word) -> bool {
         || text.starts_with("--file=")
 }
 
-fn is_harmless_option(program: &str, name: &str) -> bool {
-    if matches!(name, "-i" | "-F") {
-        return matches!(
-            program,
-            "scp" | "sftp" | "rsync" | "ansible" | "ansible-playbook" | "mosh"
-        );
-    }
-    if HARMLESS_SHORT.contains(&name) {
-        return true;
-    }
-    let long = name.trim_start_matches('-').to_ascii_lowercase();
-    long.len() > 2
-        && (long.starts_with("ca") || HARMLESS_OPTIONS.iter().any(|known| long.contains(known)))
-        && long != "cat"
-}
-
 /// `cut -s -d= -f1 .env` and `grep -q KEY .env` tell which names there are, but no values.
 fn only_names(step: Step<'_>) -> bool {
-    let args = step.command.args();
-    let has = |options: &[&str]| {
-        args.iter()
-            .any(|word| options.contains(&word.text.as_str()))
+    // After `--`, they would be files.
+    let options = || {
+        let words = step.command.args().iter();
+        words
+            .map(|word| word.text.as_str())
+            .take_while(|text| *text != "--")
     };
+    let has = |known: &[&str]| options().any(|text| known.contains(&text));
     match step.program {
         "cut" => has(&["-s"]) && has(&["-f1", "-f 1"]) && has(&["-d=", "-d ="]),
         "grep" | "egrep" | "fgrep" | "rg" => has(&[
@@ -306,8 +306,8 @@ fn only_names(step: Step<'_>) -> bool {
 }
 
 /// The pieces of `user@host:~/.ssh/id_rsa`, `file=@.env` and `HEAD:.env`, and the whole word.
-fn parts(text: &str) -> impl Iterator<Item = &str> {
-    let is_address = text.contains("://") && !text.starts_with("file://");
+fn parts(text: &str, has_addresses: bool) -> impl Iterator<Item = &str> {
+    let is_address = has_addresses && text.contains("://") && !text.starts_with("file://");
     let whole = (!is_address).then_some(text);
     let pieces = if is_address { "" } else { text };
     let pieces = pieces

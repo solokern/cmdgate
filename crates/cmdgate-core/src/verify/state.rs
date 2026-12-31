@@ -2,11 +2,11 @@
 
 #![forbid(unsafe_code)]
 
-use crate::sha256::Sha256;
+use crate::{sha256::Sha256, sys};
 use std::{
     fs::{self, DirBuilder, OpenOptions, Permissions},
     hash::{BuildHasher, RandomState},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -16,6 +16,8 @@ use std::{
 
 /// The first line of each file. A new version of the format gets a new number.
 const HEADER: &str = "cmdgate-state 1";
+/// Three lines with a digest each are far below.
+const MAX_SIZE: u64 = 4096;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct State {
@@ -43,13 +45,7 @@ impl Store {
     /// What is damaged or written by another user counts as nothing, so the checks run again.
     pub(super) fn load(&self) -> State {
         let mut state = State::default();
-        let is_ours = |meta: fs::Metadata| {
-            meta.is_file() && meta.uid() == crate::user_id() && meta.len() < 4096
-        };
-        if !fs::symlink_metadata(&self.file).is_ok_and(is_ours) {
-            return state;
-        }
-        let text = fs::read_to_string(&self.file).unwrap_or_default();
+        let text = self.read().unwrap_or_default();
         let mut lines = text.lines();
         if lines.next() != Some(HEADER) {
             return state;
@@ -64,6 +60,22 @@ impl Store {
             }
         }
         state
+    }
+
+    /// Looks at the open file and not at the path, which could lead to another file by now.
+    fn read(&self) -> Option<String> {
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(sys::O_NOFOLLOW | sys::O_NONBLOCK);
+        let file = options.open(&self.file).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.uid() != crate::user_id() || meta.len() >= MAX_SIZE {
+            return None;
+        }
+        let mut text = String::new();
+        file.take(MAX_SIZE).read_to_string(&mut text).ok()?;
+        Some(text)
     }
 
     /// Whoever reads at the same time sees the old state or the new one, never a part of it.
@@ -132,7 +144,18 @@ mod tests {
             assert_eq!(store.load(), State::default(), "{text}");
         }
         fs::remove_file(&store.file).unwrap();
-        std::os::unix::fs::symlink("/etc/hosts", &store.file).unwrap();
+        // A link does not count, even if it leads to a good file, and nobody waits for a pipe.
+        store.save(&state).unwrap();
+        fs::rename(&store.file, folder.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(folder.join("elsewhere"), &store.file).unwrap();
+        assert_eq!(store.load(), State::default());
+        fs::remove_file(&store.file).unwrap();
+        let mut mkfifo = std::process::Command::new("mkfifo");
+        assert!(mkfifo.arg(&store.file).status().unwrap().success());
+        assert_eq!(store.load(), State::default());
+        fs::remove_file(&store.file).unwrap();
+        let big = format!("{HEADER}\nbase abc\n{}", "#".repeat(5000));
+        fs::write(&store.file, big).unwrap();
         assert_eq!(store.load(), State::default());
         fs::remove_dir_all(folder).unwrap();
     }

@@ -22,6 +22,8 @@ All but the last must pass before a commit.
 - A new rule needs lines that it blocks *and* everyday lines that it leaves alone, in `crates/cmdgate-core/tests/rules/`. A false alarm is a bug: people switch off what annoys them.
 - A new key in a repository's `.cmdgate.toml` is a security decision. See the floor in [SECURITY.md](SECURITY.md).
 - `cmdgate-core` never prints, never exits and never panics.
+- Text from a command, a file or a check goes through `sanitize` before anybody sees it. `Problems` and `Failure` do that. `tests/escapes.rs` gets a line for every new place that shows such text.
+- An option goes into `rules/options.rs` only for programs in which it always takes a value.
 - `unsafe` only in `crates/cmdgate-core/src/sys/`, with a `// SAFETY:` comment.
 - At most 500 lines per file.
 - Examples use `/home/dev`, `/work` and `example.com`. No real names, paths or projects.
@@ -34,9 +36,10 @@ All but the last must pass before a commit.
 | Which programs start others | `LAUNCHERS` in `shell/launch.rs`, `settle` in `shell/nested.rs` |
 | A built-in rule | `crates/cmdgate-core/src/rules/` |
 | Which files hold secrets | `crates/cmdgate-core/src/secret.rs` |
+| Which options hide a file | `crates/cmdgate-core/src/rules/options.rs` |
 | The pattern engine | `crates/cmdgate-core/src/regex/` |
 | Running checks | `crates/cmdgate-core/src/verify/`, `proc.rs`, `sys/` |
 | Keys of configuration files | `crates/cmdgate-cli/src/layer.rs`, their order in `config.rs` |
-| What agents send and expect | `crates/cmdgate-cli/src/payload.rs`, `pretool.rs`, `assets/hosts/` |
+| What agents send and expect | `crates/cmdgate-cli/src/payload.rs`, `dialect.rs`, `assets/hosts/` |
 | JSON output | The `Body` types next to each command, `assets/v1.output.schema.json` and its copy in `schemas/` |
 | Help, and the snippet for other projects | `crates/cmdgate-cli/assets/help.txt`, `agent-guide.md`, both checked against the README |

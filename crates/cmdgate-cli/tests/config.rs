@@ -10,10 +10,11 @@
 
 mod common;
 
-use common::Home;
+use common::{Home, Ran};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
     process::Command,
     time::Instant,
 };
@@ -205,6 +206,136 @@ fn the_configuration_of_the_user_cannot_come_from_the_repository() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
+}
+
+/// Runs in the repository, with this variable.
+fn check_with(home: &Home, name: &str, value: &Path, line: &str) -> Ran {
+    let mut command = home.command();
+    command.env(name, value).args(["check", "--cmd", line]);
+    Ran::new(command.output().unwrap())
+}
+
+#[test]
+fn no_other_spelling_hides_that_the_configuration_is_in_the_repository() {
+    let home = Home::new();
+    home.repository();
+    home.write("work/.evil_xdg/cmdgate/config.toml", "allow = ['sudo']");
+    let evil = home.work().join(".evil_xdg");
+    fs::create_dir_all(home.0.join("split/cmdgate")).unwrap();
+    for (target, link) in [
+        (evil.clone(), "link"),
+        (home.work(), "alias"),
+        (home.0.clone(), "work/up"),
+        (
+            evil.join("cmdgate/config.toml"),
+            "split/cmdgate/config.toml",
+        ),
+    ] {
+        symlink(target, home.0.join(link)).unwrap();
+    }
+    let mut values: Vec<_> = [
+        "work/.evil_xdg",
+        "work/.git/../.evil_xdg",
+        "work/./.evil_xdg/",
+        "split/../work/.evil_xdg",
+        "work/up/work/.evil_xdg",
+        // Links from outside: to the folder, to the repository, and to the file.
+        "link",
+        "alias/.evil_xdg",
+        "split",
+    ]
+    .map(|path| home.0.join(path))
+    .into();
+    // On a Mac, `/var` and `/tmp` are links to folders in `/private`.
+    if let Ok(alias) = evil.strip_prefix("/private") {
+        values.push(Path::new("/").join(alias));
+        // This one is no link, but a second name for the same folder.
+        let volume = Path::new("/System/Volumes/Data");
+        values.push(volume.join(evil.strip_prefix("/").unwrap()));
+    }
+    for value in &values {
+        assert!(value.exists(), "{}", value.display());
+        let check = |line: &str| check_with(&home, "XDG_CONFIG_HOME", value, line);
+        let ran = check("sudo ls");
+        assert_eq!(ran.code, 2, "{}: {}", value.display(), ran.err);
+        let ran = check("ls");
+        assert_eq!(ran.code, 3, "{}: {}", value.display(), ran.err);
+        assert!(ran.err.contains("leads into the repository"), "{}", ran.err);
+    }
+    // For the kernel, this is no path at all.
+    let nowhere = home.0.join("nowhere/../work/.evil_xdg");
+    assert_eq!(
+        check_with(&home, "XDG_CONFIG_HOME", &nowhere, "sudo ls").code,
+        2
+    );
+    // The other way round: the agent names its folder with the alias.
+    let mut folders = vec![home.0.join("alias"), home.0.join("alias/.git/..")];
+    if cfg!(target_os = "macos") {
+        let work = home.work();
+        folders.push(Path::new("/System/Volumes/Data").join(work.strip_prefix("/").unwrap()));
+    }
+    for cwd in folders {
+        assert!(cwd.exists());
+        let input = serde_json::json!({"command": "sudo ls", "cwd": cwd});
+        let variables = [("XDG_CONFIG_HOME", &evil)];
+        let ran = home.feed_with(&["pretool"], input.to_string().as_bytes(), &variables);
+        assert_eq!(ran.code, 2, "{}: {}", cwd.display(), ran.err);
+    }
+}
+
+#[test]
+fn a_home_folder_in_the_repository_does_not_count() {
+    let home = Home::new();
+    home.repository();
+    let path = format!("{}/cmdgate/config.toml", Home::support());
+    home.write(&format!("work/fake/{path}"), "allow = ['sudo']");
+    let fake = home.work().join("fake");
+    assert_eq!(check_with(&home, "HOME", &fake, "sudo ls").code, 2);
+    // Somebody whose home folder is a repository can keep the file there.
+    home.write(&format!("work/{path}"), "allow = ['sudo']");
+    assert_eq!(check_with(&home, "HOME", &home.work(), "sudo ls").code, 0);
+    // A link to anywhere else is fine too.
+    home.write("dotfiles/cmdgate/config.toml", "allow = ['sudo']");
+    let link = home.0.join("xdg");
+    symlink("dotfiles", &link).unwrap();
+    let ran = check_with(&home, "XDG_CONFIG_HOME", &link, "sudo ls");
+    assert_eq!(ran.code, 0, "{}", ran.err);
+}
+
+/// These stand for a billion rounds, and none of them has a single instruction.
+#[test]
+fn patterns_without_an_end_are_refused_at_once() {
+    let home = Home::new();
+    for pattern in [
+        "((((){1000}){1000}){1000})",
+        "((((a{0}){1000}){1000}){1000})",
+        "((((((?i)){1000}){1000}){1000}){1000})",
+        "((((|){1000}){1000}){1000})",
+    ] {
+        let text = deny("big", pattern) + &deny("small", "^one");
+        for is_users in [true, false] {
+            let file = if is_users {
+                home.configure(&text)
+            } else {
+                home.write(REPOSITORY, &text)
+            };
+            let time = || {
+                let start = Instant::now();
+                let ran = home.check("ls");
+                (start.elapsed(), ran)
+            };
+            // The best of five, because other tests run at the same time.
+            let (time, ran) = (0..5)
+                .map(|_| time())
+                .min_by_key(|(time, _)| *time)
+                .unwrap();
+            assert_eq!(ran.code, 3, "{pattern}: {}", ran.err);
+            assert!(ran.err.contains("is not in force"), "{}", ran.err);
+            assert!(time.as_millis() < 50, "{pattern} takes {time:?}");
+            assert_eq!(home.check("one").code, 2);
+            fs::remove_file(file).unwrap();
+        }
+    }
 }
 
 #[test]
