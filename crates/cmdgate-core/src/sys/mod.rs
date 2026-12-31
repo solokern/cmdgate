@@ -11,6 +11,8 @@ use std::{
         Mutex, MutexGuard, PoisonError,
         atomic::{AtomicI32, Ordering},
     },
+    thread,
+    time::Duration,
 };
 
 pub(crate) use libc::{O_NOFOLLOW, O_NONBLOCK, SIGCONT, SIGKILL, SIGTERM};
@@ -29,6 +31,9 @@ static HANDLERS: Mutex<Handlers> = Mutex::new(Handlers {
     replaced: Vec::new(),
 });
 
+/// How often to ask whether a stopped child goes on.
+const PAUSE: Duration = Duration::from_millis(5);
+
 struct Handlers {
     users: usize,
     replaced: Vec<(c_int, libc::sigaction)>,
@@ -46,18 +51,30 @@ pub(crate) fn signal_group(group: pid_t, signal: c_int) -> bool {
 
 /// Waits until a child has ended, and leaves it as a zombie. While it is one, its number cannot
 /// belong to any other process or group.
+///
+/// A child that is only stopped has not ended. This then takes until somebody continues or kills it.
 pub(crate) fn wait_for_exit(child: pid_t) {
     let Ok(id) = libc::id_t::try_from(child) else {
         return;
     };
     loop {
-        let mut info = MaybeUninit::<libc::siginfo_t>::uninit();
+        let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
         let options = libc::WEXITED | libc::WNOWAIT;
-        // SAFETY: `info` has room for one `siginfo_t`, and nobody reads it afterwards.
+        // SAFETY: `info` has room for one `siginfo_t`.
         let result = unsafe { libc::waitid(libc::P_PID, id, info.as_mut_ptr(), options) };
-        if result == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+        if result != 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
             return;
         }
+        // SAFETY: it is plain data, all zeroes at first and then filled in by the kernel.
+        let code = unsafe { info.assume_init() }.si_code;
+        if matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED) {
+            return;
+        }
+        // Nobody has asked for it, but macOS also reports that a child is stopped, at every call.
+        thread::sleep(PAUSE);
     }
 }
 
@@ -184,32 +201,41 @@ pub fn user_id() -> u32 {
 mod tests {
     use super::*;
 
-    /// Who handles SIGHUP now.
-    fn handler() -> libc::sighandler_t {
-        set_action(libc::SIGHUP, None).unwrap().sa_sigaction
+    fn handler(signal: c_int) -> libc::sighandler_t {
+        set_action(signal, None).unwrap().sa_sigaction
     }
 
     #[test]
     fn handlers_stay_until_the_last_group_is_done() {
         let ours = on_cancel as extern "C" fn(c_int) as libc::sighandler_t;
+        // Whoever runs the tests may ignore some: `nohup` does so with SIGHUP, and a script with
+        // SIGINT and SIGQUIT for what it starts in the background. Those stay ignored.
+        let (ignored, caught): (Vec<c_int>, Vec<c_int>) = CANCEL
+            .into_iter()
+            .partition(|&signal| handler(signal) == libc::SIG_IGN);
+        let all_are = |signals: &[c_int], want| signals.iter().all(|&s| handler(s) == want);
+        let is_installed = || all_are(&caught, ours) && all_are(&ignored, libc::SIG_IGN);
         // Numbers that no process has. Other tests may hold places at the same time.
         let groups = [i32::MAX, i32::MAX - 1, i32::MAX - 2];
         let runs = |group: i32| RUNNING.iter().any(|p| p.load(Ordering::SeqCst) == group);
         let [first, second, third] = groups.map(PassOn::to);
-        assert!(groups.into_iter().all(runs) && handler() == ours);
+        assert!(groups.into_iter().all(runs) && is_installed());
         drop(first);
         drop(third);
-        assert!(!runs(groups[0]) && runs(groups[1]) && handler() == ours);
+        assert!(!runs(groups[0]) && runs(groups[1]) && is_installed());
         drop(second);
         assert!(!groups.into_iter().any(runs));
         let threads: Vec<_> = (0..200)
-            .map(|i| std::thread::spawn(move || drop(PassOn::to(i32::MAX - 10 - i))))
+            .map(|i| thread::spawn(move || drop(PassOn::to(i32::MAX - 10 - i))))
             .collect();
         for thread in threads {
             thread.join().unwrap();
         }
         let handlers = Handlers::lock();
-        assert_eq!(handlers.users == 0, handler() != ours);
-        assert_eq!(handlers.users == 0, handlers.replaced.is_empty());
+        let is_used = handlers.users > 0;
+        assert!(caught.iter().all(|&s| (handler(s) == ours) == is_used));
+        assert!(all_are(&ignored, libc::SIG_IGN));
+        let replaced = if is_used { caught.len() } else { 0 };
+        assert_eq!(handlers.replaced.len(), replaced);
     }
 }

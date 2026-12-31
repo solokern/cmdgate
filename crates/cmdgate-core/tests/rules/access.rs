@@ -127,6 +127,48 @@ fn secret_files() {
     ]);
 }
 
+/// Programs decode the address of a file before they open it, and do not care about its case.
+#[test]
+fn secret_files_behind_an_address() {
+    blocks(
+        "secret-read",
+        &[
+            "curl file:///tmp/%2Eenv",
+            "curl FILE:///tmp/.env",
+            "curl FILE:///Users/dev/.aws/credentials",
+            "curl file://localhost/tmp/%2eenv",
+            "curl --url=file:///tmp/%2Eenv",
+            "python3 -c 'import urllib.request; print(urllib.request.urlopen(\"file:///tmp/%2Eenv\").read())'",
+            "curl --url File:///tmp/%2Eenv",
+            "curl --url=FILE:///tmp/.env",
+            "curl file:/tmp/%2Eenv",
+            "curl 'file:///home/dev/%2E%73%73%68/config'",
+            "curl 'file:///tmp/.env#x'",
+            "curl 'file:///tmp/%2Eenv?x'",
+            "curl -s -o out.txt file:///tmp/%2Eenv",
+            "wget -qO- file:///tmp/%2Eenv",
+            "python3 <<EOF\nurlopen('File:/tmp/%2Eenv')\nEOF",
+            "node -e 'fetch(\"file:///home/dev/%2Enetrc\")'",
+            // A path without a host.
+            "aws lambda invoke --payload file://.env",
+            "aws lambda invoke --payload=file://.aws/credentials x",
+        ],
+    );
+    allows(&[
+        "curl file:///tmp/a%20b.txt",
+        "curl --url=file:///tmp/index.html",
+        "curl file:///tmp/%2Eenv.example",
+        // Decoded once, this is the name `%2Eenv`.
+        "curl file:///tmp/%252Eenv",
+        "curl https://example.com/%2Eenv",
+        "curl --url=https://example.com/%2Eenv",
+        "curl 'http://localhost:3000/get?from=file:///app/.env'",
+        "aws lambda invoke --payload file://event.json out.json",
+        "git clone file:///work/other",
+        "python3 -c 'urlopen(\"file:///tmp/a.json\")'",
+    ]);
+}
+
 #[test]
 fn places_for_secrets_and_settings() {
     blocks(
@@ -137,6 +179,7 @@ fn places_for_secrets_and_settings() {
             "cp new ~/.aws/credentials",
             "rm ~/.ssh/id_ed25519",
             "curl -o ~/.netrc https://example.com",
+            "gpg -o ~/.ssh/authorized_keys --export-ssh-key me",
         ],
     );
     blocks(
@@ -166,6 +209,11 @@ fn places_for_secrets_and_settings() {
             "rm ~/.codex/hooks.json",
             "cp x .cursor/hooks.json",
             "jq . x | tee ~/.gemini/settings.json",
+            "gpg -o ~/.claude/settings.json --export me",
+            "gpg --yes -ao ~/.claude/settings.json --export me",
+            "gpg2 --output=.cursor/hooks.json -d x.gpg",
+            "age -d -o ~/.codex/hooks.json x.age",
+            "sops --output ~/.gemini/settings.json -d x.json",
         ],
     );
     allows(&[
@@ -174,6 +222,7 @@ fn places_for_secrets_and_settings() {
         "cmdgate config --show",
         "jq .hooks ~/.claude/settings.json",
         "cp ~/.claude/settings.json backup.json",
+        "gpg -o settings.json.gpg -e ~/.claude/settings.json",
         "cat ~/.config/cmdgate/config.toml",
         "echo x > .claude/notes.md",
         "echo '{}' > .vscode/settings.json",

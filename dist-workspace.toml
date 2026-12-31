@@ -25,6 +25,8 @@ github-attestations = true
 github-attestations-phase = "host"
 
 [dist.github-custom-runners]
+# The Intel runners build for both. Those of `macos-latest` can keep a job in the queue for hours.
+aarch64-apple-darwin = "macos-15-intel"
 aarch64-unknown-linux-musl = "ubuntu-24.04-arm"
 x86_64-unknown-linux-musl = "ubuntu-24.04"
 

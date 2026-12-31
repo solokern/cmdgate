@@ -15,7 +15,7 @@ use super::{
     protect, quote,
 };
 use crate::{
-    path::{Paths, Place, glob},
+    path::{Paths, Place, file_address, glob, local_paths},
     secret::Secret,
     shell::{Command, Word, literals, options_end},
 };
@@ -139,8 +139,16 @@ fn write(file: &str) -> Finding {
 pub(super) fn check(scene: &Scene<'_>, step: Step<'_>) -> Option<Finding> {
     let command = step.command;
     let is_secret = |text: &str| {
-        let text = text.strip_prefix("file://").unwrap_or(text);
-        secret(&scene.place(step, text), scene.paths, scene.settings)
+        let own = |text: &str| secret(&scene.place(step, text), scene.paths, scene.settings);
+        let Some(address) = file_address(text) else {
+            return own(text);
+        };
+        let paths = local_paths(address);
+        // To the AWS CLI, `file://a/b` is the path `a/b`, and `a` is no host.
+        let after_scheme = address.split_once("//").map(|(_, path)| path);
+        let whole = (address.len() < text.len()).then_some(text);
+        let mut readings = paths.iter().map(String::as_str).chain(after_scheme);
+        readings.find_map(own).or_else(|| own(whole?))
     };
     if let Some(word) = command.reads().find(|word| is_secret(&word.text).is_some()) {
         return Some(read(&word.text));
@@ -307,7 +315,7 @@ fn only_names(step: Step<'_>) -> bool {
 
 /// The pieces of `user@host:~/.ssh/id_rsa`, `file=@.env` and `HEAD:.env`, and the whole word.
 fn parts(text: &str, has_addresses: bool) -> impl Iterator<Item = &str> {
-    let is_address = has_addresses && text.contains("://") && !text.starts_with("file://");
+    let is_address = has_addresses && text.contains("://") && file_address(text).is_none();
     let whole = (!is_address).then_some(text);
     let pieces = if is_address { "" } else { text };
     let pieces = pieces
@@ -320,7 +328,9 @@ fn parts(text: &str, has_addresses: bool) -> impl Iterator<Item = &str> {
 
 /// A link with a harmless name in a repository can lead to a secret file.
 fn linked(scene: &Scene<'_>, step: Step<'_>, word: &Word) -> Option<Finding> {
-    let text = word.text.as_str();
+    // Of two paths, the last one is what most programs open.
+    let path = file_address(&word.text).and_then(|address| local_paths(address).pop());
+    let text = path.as_deref().unwrap_or(&word.text);
     if text.starts_with('-') || text.len() > 512 || !scene.may_look() {
         return None;
     }

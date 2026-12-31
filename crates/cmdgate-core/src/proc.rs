@@ -66,6 +66,8 @@ pub(crate) fn run(
     stop_group(group, grace);
     drop(pass_on);
     if !is_in_time {
+        // It may have moved to another group. Nobody has collected it, so its number is still its own.
+        let _ = child.kill();
         // It has been killed. If it hangs in the kernel, do not hang with it.
         if exit.recv_timeout(DRAIN).is_ok() {
             child.wait()?;
@@ -214,6 +216,31 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    /// macOS reports a stopped child as if it had ended.
+    #[test]
+    fn a_stopped_program_has_not_ended() {
+        let script = "(sleep 0.3; kill -CONT $$) & kill -STOP $$; wait; echo on; exit 7";
+        let done = sh(script, Duration::from_secs(9)).unwrap();
+        assert_eq!((done.code, text(done.stdout).as_str()), (7, "on"));
+        // It ends well once it is asked to, but that is no success.
+        let script = "trap 'exit 0' TERM; kill -STOP $$; exit 0";
+        assert!(sh(script, Duration::from_millis(300)).is_none());
+    }
+
+    #[test]
+    fn a_program_that_leaves_its_group_and_stops_is_killed() {
+        let file = std::env::temp_dir().join(format!("cmdgate-left-{}", std::process::id()));
+        let script = format!(
+            "echo $$ > {}; exec perl -e 'setpgrp(0, getpgrp(getppid)); kill STOP => $$; sleep 30'",
+            file.display()
+        );
+        let start = Instant::now();
+        assert!(sh(&script, Duration::from_millis(500)).is_none());
+        assert!(start.elapsed() < GRACE, "{:?}", start.elapsed());
+        assert!(ends(std::fs::read_to_string(&file).unwrap().trim()));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

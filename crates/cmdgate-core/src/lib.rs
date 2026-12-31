@@ -57,6 +57,7 @@ mod text;
 pub mod verify;
 
 pub use file::{Author, read_config};
+pub use path::local_paths;
 pub use policy::{Action, Block, DenyRule, Origin, Policy, Subject, Verdict, commands};
 pub use regex::{Budget, Exhausted, PatternError, Regex};
 pub use rules::{RULES, Rule, Tier};

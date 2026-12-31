@@ -27,12 +27,9 @@ pub(crate) fn has_branch(folder: &Path, name: &str) -> bool {
     if name.is_empty() || name.starts_with('/') || name.contains("..") {
         return false;
     }
-    let Some(git) = git_folder(folder) else {
+    let Some(shared) = shared_folder(folder) else {
         return false;
     };
-    // Worktrees share the branches of the main one.
-    let shared = read_start(&git.join("commondir"), 4096);
-    let shared = shared.map_or(git.clone(), |shared| git.join(shared.trim()));
     let reference = format!("refs/heads/{name}");
     shared.join(&reference).is_file() || {
         let packed = read_start(&shared.join("packed-refs"), 1024 * 1024);
@@ -41,6 +38,29 @@ pub(crate) fn has_branch(folder: &Path, name: &str) -> bool {
             .lines()
             .any(|line| line.split(' ').nth(1) == Some(&reference))
     }
+}
+
+/// Whether Git may know a remote with this name. Also true if nobody can tell.
+pub(crate) fn may_have_remote(folder: &Path, name: &str) -> bool {
+    let config = shared_folder(folder).map(|shared| shared.join("config"));
+    let Some(config) = config.and_then(|config| read_start(&config, 1024 * 1024)) else {
+        return true;
+    };
+    config.lines().any(|line| {
+        let section = line.trim_start().to_ascii_lowercase();
+        // What another file adds is anybody's guess.
+        section.starts_with("[include") || (section.starts_with("[remote") && line.contains(name))
+    })
+}
+
+/// Where branches and settings are. Worktrees share those of the main one.
+fn shared_folder(folder: &Path) -> Option<PathBuf> {
+    let git = git_folder(folder)?;
+    let shared = read_start(&git.join("commondir"), 4096);
+    Some(match shared {
+        Some(shared) => git.join(shared.trim()),
+        None => git,
+    })
 }
 
 fn git_folder(folder: &Path) -> Option<PathBuf> {

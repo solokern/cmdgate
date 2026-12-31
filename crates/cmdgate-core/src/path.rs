@@ -132,6 +132,54 @@ fn walk(parts: &mut Vec<String>, path: &str) {
     }
 }
 
+/// Where the address of a local file begins, as in `--url=file:///tmp`. `None` if the first address in
+/// the text is another one: in `https://example.com/?from=file:///tmp`, the file is on that server.
+pub(crate) fn file_address(text: &str) -> Option<&str> {
+    let address = text.get(text.find(":/")?.checked_sub(4)?..)?;
+    let scheme = address.get(..4)?;
+    scheme.eq_ignore_ascii_case("file").then_some(address)
+}
+
+/// The paths that an address like `file:///home/dev/a%20b` can mean. Empty for any other address.
+///
+/// There are two if it has a `?` or a `#`. Most programs open what is before that, but not all.
+#[must_use]
+pub fn local_paths(address: &str) -> Vec<String> {
+    let rest = match address.split_at_checked(5) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file:") => rest,
+        _ => return Vec::new(),
+    };
+    let path = match rest.strip_prefix("//") {
+        // The name of a host comes first. It is empty or `localhost`.
+        Some(rest) => rest.find('/').and_then(|at| rest.get(at..)).unwrap_or(rest),
+        // `file:/tmp` is short for `file:///tmp`.
+        None if rest.starts_with('/') => rest,
+        None => return Vec::new(),
+    };
+    let mut paths = vec![decode(path)];
+    if let Some((before, _)) = path.split_once(['?', '#']) {
+        paths.push(decode(before));
+    }
+    paths
+}
+
+/// Replaces `%2E` with the character that it stands for.
+fn decode(text: &str) -> String {
+    let mut parts = text.split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let (digits, after) = part.split_at_checked(2).unwrap_or((part, ""));
+        let is_code = digits.len() == 2 && !digits.starts_with('+');
+        let byte = u8::from_str_radix(digits, 16).ok();
+        match byte.filter(|_| is_code) {
+            Some(byte) => bytes.push(byte),
+            None => bytes.extend(std::iter::once(b'%').chain(digits.bytes())),
+        }
+        bytes.extend(after.bytes());
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// `*`, `.*`, `**` or `.[!.]*`: everything in a folder, whatever it is called.
 pub(crate) fn matches_all(part: &str) -> bool {
     part.contains('*') && part.chars().all(|c| "*?.[]!^".contains(c))
@@ -251,6 +299,40 @@ mod tests {
                     "{home} {text}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn addresses_of_files_are_paths() {
+        for (address, want) in [
+            ("file:///a/b", &["/a/b"][..]),
+            ("FILE://localhost/a", &["/a"]),
+            ("file:/a/%2eenv", &["/a/.env"]),
+            ("file:///a/%2Eenv%20x", &["/a/.env x"]),
+            ("file:///a/%252Eenv", &["/a/%2Eenv"]),
+            ("file:///%zz%+1%2", &["/%zz%+1%2"]),
+            ("file:///%", &["/%"]),
+            ("file:///a%3Fb", &["/a?b"]),
+            ("file:///a?b#c", &["/a?b#c", "/a"]),
+            ("file:///a#b/%2E", &["/a#b/.", "/a"]),
+            ("file://a", &["a"]),
+            ("file:a", &[]),
+            ("file:", &[]),
+            ("https://example.com/.env", &[]),
+            ("/a/b", &[]),
+            ("\u{e9}/file://", &[]),
+        ] {
+            assert_eq!(local_paths(address), want, "{address}");
+        }
+        for (text, want) in [
+            ("--url=File:///a", Some("File:///a")),
+            ("file:/a", Some("file:/a")),
+            ("https://example.com/?from=file:///a", None),
+            ("\u{e9}le:/a", None),
+            (":/file:/a", None),
+            ("file:a", None),
+        ] {
+            assert_eq!(file_address(text), want, "{text}");
         }
     }
 

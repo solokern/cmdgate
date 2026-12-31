@@ -92,7 +92,9 @@ pub(super) fn written(step: Step<'_>) -> Vec<&str> {
             let long = ["--output-document", "--output-file", "--directory-prefix"];
             files.extend(values(args, "OoaP", &long));
         }
-        "sort" => files.extend(values(args, "o", &["--output"])),
+        "age" | "gpg" | "gpg2" | "rage" | "sops" | "sort" => {
+            files.extend(values(args, "o", &["--output"]));
+        }
         "git" => files.extend(values(args, "", &["--output"])),
         "dd" => {
             let targets = args.iter().filter_map(|word| word.text.strip_prefix("of="));

@@ -81,6 +81,8 @@ fn texts() -> Vec<String> {
         "dd of=a ",
         "curl -so",
         "git push --repo=a -f b;",
+        "curl file:/%2e;",
+        "curl a=file:///%2e?#;",
         "\u{1b}]",
         "\u{e9}\u{4e2d}",
     ];
@@ -95,6 +97,8 @@ fn texts() -> Vec<String> {
     ));
     texts.push(format!("python3 -c 'spawn({})'", fill("\"a\",")));
     texts.push(format!("python3 -c 'spawn({})'", fill("\"a\"")));
+    texts.push("curl ".to_owned() + &fill("file:/%2e?#,="));
+    texts.push("curl file:///".to_owned() + &fill("%2e"));
     texts.push("\"".repeat(25_000) + &"'".repeat(25_001));
     texts
 }

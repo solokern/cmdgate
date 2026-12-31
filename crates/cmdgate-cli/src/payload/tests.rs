@@ -223,6 +223,11 @@ fn antigravity_wraps_the_call() {
             reads("/a"),
         ),
         (
+            "read_resource",
+            serde_json::json!({"Uri": "FILE:/%2Eenv#L1"}),
+            [reads("/.env#L1"), reads("/.env")].concat(),
+        ),
+        (
             "call_mcp_tool",
             serde_json::json!({"ServerName": "editor", "ToolName": "read_file", "Arguments": {"path": "/a"}}),
             reads("/a"),
@@ -241,20 +246,4 @@ fn antigravity_wraps_the_call() {
     assert_eq!(steps_of(both), [shell("a"), shell("b")].concat());
     let call = r#"{"workspacePaths":["/w"],"toolCall":{"name":"run_command","args":{"CommandLine":"ls","Cwd":"b"}}}"#;
     assert_eq!(read(call).unwrap().cwd.as_deref(), Some("/w/b"));
-}
-
-#[test]
-fn addresses_of_files_are_paths() {
-    for (address, want) in [
-        ("file:///a/b", Some("/a/b")),
-        ("FILE://localhost/a", Some("/a")),
-        ("file:///a/%2Eenv%20x", Some("/a/.env x")),
-        ("file:///%zz%+1%2", Some("/%zz%+1%2")),
-        ("file://a", Some("a")),
-        ("https://example.com/.env", None),
-        ("/a/b", None),
-        ("é/file://", None),
-    ] {
-        assert_eq!(local(address).as_deref(), want, "{address}");
-    }
 }

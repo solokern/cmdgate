@@ -229,6 +229,20 @@ fn a_check_that_takes_too_long_fails() {
 }
 
 #[test]
+fn a_check_that_stops_has_not_passed() {
+    let repository = Repository::new("stopped");
+    repository.write("src/a.rs", "2");
+    let script = repository.folder.join("stop.sh");
+    fs::write(&script, "trap 'exit 0' TERM; kill -STOP $$; exit 0").unwrap();
+    let stopped = Check {
+        limit: Duration::from_millis(300),
+        ..check(&format!("sh '{}'", script.display()), &[])
+    };
+    let outcome = repository.verify(&[stopped]).outcome;
+    assert!(matches!(outcome, Outcome::TimedOut { .. }), "{outcome:?}");
+}
+
+#[test]
 fn without_a_repository_nobody_knows() {
     let folder = Path::new("/");
     let state = std::env::temp_dir().join("cmdgate-verify-none");

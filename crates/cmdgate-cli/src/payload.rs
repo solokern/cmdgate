@@ -9,7 +9,7 @@ use crate::{
     dialect::Dialect,
     exit::{Failure, Result},
 };
-use cmdgate_core::Action;
+use cmdgate_core::{Action, local_paths};
 use serde_json::{Map, Value};
 use std::io::Read;
 
@@ -228,12 +228,12 @@ impl Payload {
         let own_name = tool.rsplit("__").next().unwrap_or_default();
         let is_writing = WRITING.iter().any(|part| own_name.contains(part));
         let mut file = |file: &str| {
-            let file = local(file).unwrap_or_else(|| file.to_owned());
-            steps.push(if is_writing {
-                Step::Write(file)
-            } else {
-                Step::Read(file)
-            });
+            let mut files = local_paths(file);
+            if files.is_empty() {
+                files.push(file.to_owned());
+            }
+            let step = if is_writing { Step::Write } else { Step::Read };
+            steps.extend(files.into_iter().map(step));
         };
         texts(values(input, &FILES)).for_each(&mut file);
         let globs = texts(values(input, &GLOBS));
@@ -242,7 +242,7 @@ impl Payload {
             .for_each(&mut file);
         let addresses = texts(values(input, &ADDRESSES));
         addresses
-            .filter(|address| local(address).is_some())
+            .filter(|address| !local_paths(address).is_empty())
             .for_each(&mut file);
         let is_database = DATABASE.iter().any(|part| tool.contains(part));
         let queries = if is_database { &["query"][..] } else { &[] };
@@ -276,32 +276,6 @@ fn texts<'a>(values: impl Iterator<Item = &'a Value>) -> impl Iterator<Item = &'
             one => std::slice::from_ref(one),
         })
         .filter_map(Value::as_str)
-}
-
-/// The path in an address like `file:///home/dev/a%20b`.
-fn local(address: &str) -> Option<String> {
-    let (scheme, rest) = address.split_at_checked(7)?;
-    if !scheme.eq_ignore_ascii_case("file://") {
-        return None;
-    }
-    let path = match rest.split_once('/') {
-        Some((host, _)) => rest.get(host.len()..)?,
-        None => rest,
-    };
-    let mut bytes = Vec::with_capacity(path.len());
-    let mut parts = path.split('%');
-    bytes.extend(parts.next()?.bytes());
-    for part in parts {
-        let (digits, after) = part.split_at_checked(2).unwrap_or((part, ""));
-        let is_code = digits.len() == 2 && !digits.starts_with('+');
-        let byte = u8::from_str_radix(digits, 16).ok();
-        match byte.filter(|_| is_code) {
-            Some(byte) => bytes.push(byte),
-            None => bytes.extend(std::iter::once(b'%').chain(digits.bytes())),
-        }
-        bytes.extend(after.bytes());
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The files in the patch format of Codex.

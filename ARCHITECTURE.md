@@ -57,7 +57,7 @@ Stop JSON ──▶ git status ─▶ digest of the changes ─▶ the same as l
 
 **One place knows how an agent wants its answer.** For most it is the exit code. Cursor also reads JSON, and Antigravity reads nothing else and ignores a hook that fails. `dialect` recognizes the agent by the fields of its input, also if that is broken, and even a panic is answered in its form.
 
-**The leader stays uncollected.** `waitid` with `WNOWAIT` says that a check has ended without freeing its process number. Only after the rest of the group is gone is it collected. Until then the number of the group cannot be given to somebody else, so no signal can hit a stranger.
+**The leader stays uncollected.** `waitid` with `WNOWAIT` says that a check has ended without freeing its process number. Only after the rest of the group is gone is it collected. Until then the number of the group cannot be given to somebody else, so no signal can hit a stranger. macOS also reports a leader that is only stopped, so the reason counts too: a check that stops itself has not ended, and its time runs on.
 
 **Few dependencies.** People have to trust a guard, so there is little to read: `libc` in the library, `serde`, `serde_json` and `toml` in the program. SHA-256 takes a hundred lines and is tested with the vectors of the standard.
 

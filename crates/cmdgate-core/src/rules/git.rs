@@ -58,6 +58,18 @@ fn current(scene: &Scene<'_>, step: Step<'_>, git: &Git<'_>) -> Option<String> {
     repo::branch(&folder)
 }
 
+/// Whether a word is a branch and nothing that Git could push to.
+fn is_only_branch(scene: &Scene<'_>, step: Step<'_>, git: &Git<'_>, name: &str) -> bool {
+    let folder = git.folder.unwrap_or(".");
+    let folder = scene.paths.on_disk(folder, step.command.cwd.as_deref());
+    folder.is_some_and(|folder| {
+        scene.may_look()
+            && repo::has_branch(&folder, name)
+            && !repo::may_have_remote(&folder, name)
+            && folder.join(name).symlink_metadata().is_err()
+    })
+}
+
 /// Remembers `git switch -c topic` for the push that comes after it.
 fn follow(scene: &Scene<'_>, step: Step<'_>, git: &Git<'_>) {
     let creates = [
@@ -110,16 +122,21 @@ pub(super) fn force_push(scene: &Scene<'_>, step: Step<'_>) -> Option<Finding> {
     }
     let with_value = ["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
     let words: Vec<_> = operands(git.args, &with_value).collect();
-    if forces
-        && words.len() < 2
-        && let Some(found) = overwrites(scene, current(scene, step, &git).as_deref())
-    {
-        return Some(found);
-    }
     // The first word is the remote. With `--repo origin main`, somebody means a branch, whatever Git
     // makes of it. It also takes `--rep` for that option.
     let mut before_dashes = git.args.iter().take_while(|word| word.text != "--");
     let has_remote = before_dashes.any(|word| word.text.starts_with("--rep"));
+    // Git makes a remote of it: `--repo=x origin` pushes the current branch to `origin`. If there is
+    // no such remote, it pushes nothing.
+    let names_branch = has_remote
+        && matches!(words.as_slice(), [word] if is_only_branch(scene, step, &git, &word.text));
+    if forces
+        && words.len() < 2
+        && !names_branch
+        && let Some(found) = overwrites(scene, current(scene, step, &git).as_deref())
+    {
+        return Some(found);
+    }
     for word in words.into_iter().skip(usize::from(!has_remote)) {
         let is_forced = forces || word.text.starts_with('+');
         let spec = word.text.trim_start_matches('+');

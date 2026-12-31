@@ -110,6 +110,7 @@ fn agents_send_what_they_like() {
         (tool("Edit", "file_path", "~/.claude/settings.json"), 2),
         (tool("Grep", "glob", ".env*"), 2),
         (tool("WebFetch", "url", "file:///home/dev/.netrc"), 2),
+        (tool("WebFetch", "url", "FILE:/x/%2Eenv#L1"), 2),
         (tool("mcp__postgres__query", "query", "DROP TABLE users"), 2),
         (tool("WebSearch", "query", "how to DROP TABLE users"), 0),
         (
@@ -229,6 +230,41 @@ fn the_current_branch_decides_about_a_bare_force_push() {
             .code,
         2
     );
+}
+
+/// Git takes a word after `--repo` for the remote, and then pushes the current branch to it.
+#[test]
+fn a_lone_word_next_to_repo_is_a_branch_only_if_it_is_no_remote() {
+    let home = Home::new();
+    home.repository();
+    home.git(&["branch", "feature"]);
+    home.git(&["branch", "origin"]);
+    home.git(&["branch", "folder"]);
+    home.git(&["remote", "add", "origin", "../remote"]);
+    home.write("work/folder/x", "");
+    let code = |line: &str| home.check(line).code;
+    for line in [
+        "git push --repo=origin --force feature",
+        "git push --force --repo origin feature",
+    ] {
+        assert_eq!(code(line), 0, "{line}");
+    }
+    for line in [
+        "git push --repo=origin --force",
+        "git push --repo=origin --force main",
+        "git push --repo=elsewhere --force origin",
+        "git push --repo=origin --force ../remote",
+        "git push --repo=origin --force folder",
+        "git push --repo=origin --force unknown",
+        "git push --force feature",
+    ] {
+        assert_eq!(code(line), 2, "{line}");
+    }
+    home.git(&["config", "remote.feature.url", "../remote"]);
+    assert_eq!(code("git push --repo=origin --force feature"), 2);
+    home.git(&["config", "--remove-section", "remote.feature"]);
+    home.git(&["config", "include.path", "../more"]);
+    assert_eq!(code("git push --repo=origin --force feature"), 2);
 }
 
 #[test]
