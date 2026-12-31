@@ -219,8 +219,9 @@ fn patterns_are_refused_before_they_take_time() {
         assert!(time.as_millis() < 50, "{pattern:.40} takes {time:?}");
         eprintln!("{time:>10.1?}  {pattern:.40}");
     }
-    // Each brace could start a count. Looking for its end takes 0.2 s in all, and more than 2 s if
-    // every one of them reads the rest of the pattern.
+    // Each brace could start a count. Looking for its end takes 20 ms in all, and more than 2 s if
+    // every one of them reads the rest of the pattern. A higher limit would not notice that on a
+    // fast computer.
     let (time, _) = best(&"{".repeat(400_000));
     assert!(time.as_millis() < 1000, "many braces take {time:?}");
     eprintln!("{time:>10.1?}  braces");

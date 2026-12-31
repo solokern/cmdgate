@@ -64,8 +64,21 @@ impl Set {
         set
     }
 
+    /// The same as `new` with one character, without asking all of ASCII about it. A long pattern
+    /// is mostly literals, and that question took nearly all the time of reading one.
     pub(super) fn literal(c: char, ignore_case: bool) -> Self {
-        Self::new(vec![Item::Range(c, c)], false, ignore_case)
+        let bit = |c: char| if c.is_ascii() { 1 << u32::from(c) } else { 0 };
+        let ascii = if ignore_case {
+            bit(c.to_ascii_lowercase()) | bit(c.to_ascii_uppercase())
+        } else {
+            bit(c)
+        };
+        Self {
+            ascii,
+            items: Arc::new([Item::Range(c, c)]),
+            negated: false,
+            ignore_case,
+        }
     }
 
     pub(super) fn has(&self, c: char) -> bool {
@@ -118,6 +131,18 @@ mod tests {
         assert!(Set::literal('É', true).has('é'));
         // The Kelvin sign is a `k`.
         assert!(Set::literal('k', true).has('\u{212a}'));
+    }
+
+    #[test]
+    fn a_literal_is_a_set_of_one() {
+        // The last two are the long s and the Kelvin sign, which have ASCII letters as other cases.
+        for c in ('\0'..='\u{24f}').chain(['\u{17f}', '\u{212a}']) {
+            for ignore_case in [false, true] {
+                let set = Set::new(vec![Item::Range(c, c)], false, ignore_case);
+                let literal = Set::literal(c, ignore_case);
+                assert_eq!(literal.ascii, set.ascii, "{c:?}, {ignore_case}");
+            }
+        }
     }
 
     #[test]
