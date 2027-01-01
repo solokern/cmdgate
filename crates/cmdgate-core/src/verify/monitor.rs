@@ -42,9 +42,19 @@ pub(super) fn is_usable(root: &Path) -> bool {
         return false;
     };
     let is_large = folder.join("index").metadata();
-    if !is_large.is_ok_and(|index| index.len() >= LARGE) || !is_running(&folder) {
+    if !is_large.is_ok_and(|index| index.len() >= LARGE) {
         return false;
     }
+    let Some(socket) = socket_in(&folder) else {
+        return false;
+    };
+    // Last, because whoever listens there only hears from us if the user wants that. A socket that is
+    // there proves nothing: it outlives a crash and a restart of the computer.
+    is_wanted(root) && UnixStream::connect(socket).is_ok()
+}
+
+/// Whether the user has turned it on, and Git has one.
+fn is_wanted(root: &Path) -> bool {
     thread::scope(|scope| {
         let has_one = scope.spawn(|| {
             let about = git(root, &[], &["version", "--build-options"], &[]);
@@ -73,30 +83,52 @@ fn is_on(settings: &[u8]) -> bool {
         && !has_version
 }
 
-/// A socket that is there proves nothing: it outlives a crash and a restart of the computer.
-fn is_running(folder: &Path) -> bool {
-    // A link could lead to the socket of any other program, and Git would talk to that one.
-    let is_socket = |meta: Metadata| meta.file_type().is_socket();
-    let socket = folder.join(SOCKET).symlink_metadata();
-    socket.is_ok_and(is_socket)
-        && short(folder).is_some_and(|folder| UnixStream::connect(folder.join(SOCKET)).is_ok())
+/// The socket of a monitor that this user may have started, in this Git folder.
+fn socket_in(folder: &Path) -> Option<PathBuf> {
+    let socket = folder.join(SOCKET).symlink_metadata().ok()?;
+    let folder = folder.metadata().ok()?;
+    // Another path to the same folder. The address of a socket has room for about a hundred bytes,
+    // which the folder of a linked worktree often exceeds, and macOS also finds a folder by its number.
+    let short = || PathBuf::from(format!("/.vol/{}/{}", folder.dev(), folder.ino()));
+    is_ours(&socket, &folder).then(|| short().join(SOCKET))
 }
 
-/// Another path to the same folder. The address of a socket has room for about a hundred bytes, which
-/// the folder of a linked worktree often exceeds, and macOS also finds a folder by its number.
-fn short(folder: &Path) -> Option<PathBuf> {
-    let meta = folder.metadata().ok()?;
-    Some(PathBuf::from(format!(
-        "/.vol/{}/{}",
-        meta.dev(),
-        meta.ino()
-    )))
+/// A link could lead to the socket of any other program, and Git would talk to that one. And what
+/// somebody else has started, or has put into a folder of theirs, has no say in what has changed.
+fn is_ours(socket: &Metadata, folder: &Metadata) -> bool {
+    let user = crate::user_id();
+    socket.file_type().is_socket() && socket.uid() == user && folder.uid() == user
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, process::Command};
+    use std::{
+        fs,
+        os::unix::{fs::symlink, net::UnixListener},
+        process::Command,
+    };
+
+    #[test]
+    fn only_a_socket_of_this_user_in_a_folder_of_this_user_counts() {
+        // Short, because the name of a socket has to be.
+        let path = std::env::temp_dir().join(format!("cmg-{}", std::process::id()));
+        let _listener = UnixListener::bind(&path).unwrap();
+        let link = path.with_extension("link");
+        symlink(&path, &link).unwrap();
+        let look = |path: &Path| path.symlink_metadata().unwrap();
+        let (socket, linked) = (look(&path), look(&link));
+        fs::remove_file(link).unwrap();
+        fs::remove_file(&path).unwrap();
+        let program = std::env::current_exe().unwrap();
+        let folder = look(program.parent().unwrap());
+        assert!(is_ours(&socket, &folder));
+        assert!(!is_ours(&linked, &folder));
+        assert!(!is_ours(&look(&program), &folder));
+        // A folder that belongs to somebody else, unless it is root who runs the tests.
+        let root = look(Path::new("/"));
+        assert_eq!(is_ours(&socket, &root), crate::user_id() == root.uid());
+    }
 
     #[test]
     fn only_the_word_true_turns_it_on() {

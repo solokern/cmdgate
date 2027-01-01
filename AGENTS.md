@@ -23,7 +23,7 @@ All but the last must pass before a commit.
 - A new key in a repository's `.cmdgate.toml` is a security decision. See the floor in [SECURITY.md](SECURITY.md).
 - `cmdgate-core` never prints, never exits and never panics.
 - Text from a command, a file or a check goes through `sanitize` before anybody sees it. `Problems` and `Failure` do that. `tests/escapes.rs` gets a line for every new place that shows such text.
-- `git` in `verify/git.rs` switches `core.fsmonitor` off. Only `monitor::ON` may turn it on, and only after `monitor::is_usable`. A program in that setting never runs, and no monitor is ever started.
+- `git` in `verify/git.rs` switches `core.fsmonitor` off. Only `monitor::ON` may turn it on, and only after `monitor::is_usable`. A program in that setting never runs, and no monitor is ever started. Nobody connects to its socket before the setting and the owner have been checked.
 - `verify::scope` may make Git find more than the patterns of a check cover, never less. If in doubt, it asks for everything.
 - An option goes into `rules/options.rs` only for programs in which it always takes a value.
 - `unsafe` only in `crates/cmdgate-core/src/sys/`, with a `// SAFETY:` comment.

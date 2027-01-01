@@ -12,6 +12,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org).
 
 - In a large repository, `verify` uses the file system monitor of Git if it is running already (macOS). It never starts one, and a program in `core.fsmonitor` still never runs. See [SECURITY.md](SECURITY.md#the-file-system-monitor).
 
+### Fixed
+
+- On macOS, `verify` no longer passes over `/usr/bin/git` if `DEVELOPER_DIR` chooses the tools, and it skips a `git` that is not executable.
+
 ## 0.1.0 - 2026-12-31
 
 First release.
