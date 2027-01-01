@@ -50,7 +50,22 @@ Commands, paths, keys and values of configuration files, and the output of check
 - Each check has its own process group. After a timeout or a cancelled run, the group gets TERM and two seconds later KILL, which is repeated because a process that is just being forked can miss it. The first process is not collected until the group has been dealt with, so its number cannot belong to somebody else by then.
 - A program that starts its own session can survive, but cannot keep the hook waiting: the output is read for at most half a second after the check has ended.
 - To notice changes, up to 8 MiB of each changed file are read, without following links and without waiting for pipes. Of larger files, the size and the time of the last change count too.
+- To find the changed files, `git status` runs without optional locks, so it does not even refresh the index. If all checks have `paths` with a fixed start, Git only looks there as long as no check is due. The paths reach Git behind a `--` and as literal names, so `:(exclude)x` or `:!x` in a configuration file only names a file.
+- A program in `core.fsmonitor` never runs, see below.
 - The state is a file with hashes, `0600` in a folder with `0700`, replaced in one step.
+
+### The file system monitor
+
+`core.fsmonitor` can name a program, which Git then starts, or be `true` for a monitor of its own, `git fsmonitor--daemon`, which knows what has changed. `cmdgate verify` switches it off. In a repository with more than about 17,000 files, it makes one exception, and only if all of this is true:
+
+- The value that counts is the word `true` and nothing else. A path, `sh -c ...`, `true; x` and even `yes` or `1` keep it off. `core.fsmonitorHookVersion` is not set anywhere.
+- You have started the monitor already. Its socket in the Git folder must be a socket and not a link, and somebody must answer there. One that is left over from a crash does not count, because Git would start a new monitor then.
+- `git version --build-options` says that Git has such a monitor. Before Git 2.36, `true` was the name of a program.
+- The system is macOS, the only one where this was tested.
+
+Even then, the value is not left to the configuration. `core.fsmonitor=true` is passed with `-c`, so a file that changes in between cannot bring in a program, and so is `fsmonitor.ipcThreads=0`, with which Git refuses to start a monitor. If yours ends in just that moment, Git looks at the files instead.
+
+For each question, your monitor creates an empty file in `.git/fsmonitor--daemon/cookies` and deletes it, as it does for every `git status`. That changes the time stamp of this folder. Nothing else in the repository changes, and a test compares all of it. A monitor is trusted as much as Git trusts it: one that hides a change also hides it from `verify`.
 
 ## What gets through
 

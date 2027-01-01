@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- `cmdgate verify` lets Git look only at the `paths` of the checks as long as none is due, if all of them have a fixed start. `changed_files` may then leave out files that no check covers, if the outcome is `unchanged`.
+
+### Added
+
+- In a large repository, `verify` uses the file system monitor of Git if it is running already (macOS). It never starts one, and a program in `core.fsmonitor` still never runs. See [SECURITY.md](SECURITY.md#the-file-system-monitor).
+
 ## 0.1.0 - 2026-12-31
 
 First release.

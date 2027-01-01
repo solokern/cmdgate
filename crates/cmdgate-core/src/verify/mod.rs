@@ -7,6 +7,9 @@
 
 mod changes;
 mod command;
+mod git;
+mod monitor;
+mod scope;
 mod state;
 
 pub use command::CheckCommand;
@@ -77,7 +80,8 @@ pub enum Outcome {
 pub struct Report {
     /// What the gate says.
     pub outcome: Outcome,
-    /// How many files have changed.
+    /// How many files have changed. With [`Outcome::Unchanged`], files elsewhere than the
+    /// [`Check::paths`] may be left out, because nobody has looked at them.
     pub changed: usize,
     /// The commands that ran and succeeded, with the time each of them took.
     pub passed: Vec<(String, Duration)>,
@@ -101,20 +105,14 @@ pub fn verify(
 ) -> Result<Report, String> {
     let store = Store::new(folder, root);
     let known = store.load();
-    let changes = Changes::find(root, known.base.as_deref())?;
+    let changes = look(root, checks, &known)?;
     let mut report = Report {
         outcome: Outcome::Unchanged,
         changed: changes.files.len(),
         passed: Vec::new(),
         not_saved: None,
     };
-    let is_due = |check: &&Check| {
-        let mut patterns = check.paths.iter();
-        let covers = |p: &String| changes.files.iter().any(|file| changes::covers(p, file));
-        let any = !changes.files.is_empty() && check.paths.is_empty();
-        changes.is_unknown || any || patterns.any(covers)
-    };
-    let due: Vec<_> = checks.iter().filter(is_due).collect();
+    let due: Vec<_> = checks.iter().filter(|c| changes.concern(c)).collect();
     let mut next = known.clone();
     // Once nothing is left that has not been committed, the next look can start from here.
     let settle = |next: &mut State, digest: Option<String>| {
@@ -164,6 +162,24 @@ pub fn verify(
         report.not_saved = saved.err().map(|e| format!("{}: {e}", folder.display()));
     }
     Ok(report)
+}
+
+/// Finds out what has changed. Mostly that is nothing that matters to a check, and then it is enough
+/// to look where the checks do.
+///
+/// Once a check is due, all changes count, also those elsewhere: it may have passed before with other
+/// files beside it. So if there is something to check, or was the last time, this looks at everything.
+fn look(root: &Path, checks: &[Check], known: &State) -> Result<Changes, String> {
+    let base = known.base.as_deref();
+    let was_due = known.passed.is_some() || known.failed.is_some();
+    let scope = scope::of(checks);
+    if !was_due && !scope.is_empty() {
+        let changes = Changes::find(root, base, &scope)?;
+        if !checks.iter().any(|check| changes.concern(check)) {
+            return Ok(changes);
+        }
+    }
+    Changes::find(root, base, &[])
 }
 
 fn run(due: &[&Check], root: &Path, passed: &mut Vec<(String, Duration)>) -> Outcome {

@@ -30,7 +30,7 @@ Stop JSON ──▶ git status ─▶ digest of the changes ─▶ the same as l
 | `file` | Opens configuration files, which must be safe themselves |
 | `text` | Makes text from others safe to show |
 | `repo` | The top folder and the current branch, without starting `git` |
-| `verify` | Changes of a repository, commands without a shell, the state between two calls |
+| `verify` | Changes of a repository, commands without a shell, the state between two calls. `scope` says where Git has to look, `monitor` whether the one of Git may help, `git` starts it |
 | `proc` | Runs a program with a time limit, and ends its whole process group |
 | `sys` | The only `unsafe` code: `kill`, `waitid`, `sigaction`, `geteuid` |
 | `sha256` | For digests of files |
@@ -52,6 +52,10 @@ Stop JSON ──▶ git status ─▶ digest of the changes ─▶ the same as l
 **"Cannot tell" is an answer.** Most hosts treat every exit code but 2 as "go on". A guard that returns 2 for its own problems would hide them, so there is a separate code 3, and `--fail-closed` for hosts that do not know it. Wrong usage is 64 with or without that flag.
 
 **The state belongs to the changes, not to the time.** The digest covers the names and contents of all files that differ from the last commit that has passed. Committing does not change it, and going back to a state that has passed needs no new run.
+
+**Git only looks where a check does, until one is due.** In a large repository, most of the time goes to `git status`, and most calls end with "nothing has changed". So if every pattern of every check has a fixed start, such as `src/**`, Git gets that as a path. One pattern without (`**/*.rs`, `!x`), or one that Git might read in another way, means a look at everything. Git may find more than the patterns cover, never less, and a test tries that out with many shapes. Once a check has run, its digest covers *all* changed files, because a check may depend on files outside its `paths`. So a second look at everything follows as soon as one is due, and every time until the changes are committed.
+
+**The monitor of Git, but never a new one.** [SECURITY.md](SECURITY.md#the-file-system-monitor) has the conditions. To look at them and wait for the answer takes about 20 ms, so it is only asked in a large repository and only about all of it.
 
 **An option hides the next word only if somebody has listed it.** `--exclude .env` is harmless and `--ignore-case .env` is not, and no program says which of its options take a value. `rules/options.rs` has a table of programs and options. Everything else is a switch, so what comes after it is checked.
 
