@@ -138,7 +138,7 @@ Ordinary work is left alone: `rm -rf node_modules`, `git push --force-with-lease
 
 `cmdgate verify` runs your checks if files have changed, and sends the agent back to work if one fails.
 
-- The same changes are never checked twice, so an answer without new work takes some milliseconds.
+- The same changes are never checked twice, so an answer without new work takes some milliseconds. In a large repository, [`paths` make it faster](#verify-in-a-large-repository).
 - A failure goes to the agent once. If nothing changes after that, the agent may stop, and you see that a check still fails.
 - Checks run without a shell. `NAME=value`, `cd`, quotes, `&&`, `||` and `;` work. For pipes, redirections and wildcards, write a script.
 - When time is up, the whole process group gets TERM, and two seconds later KILL.
@@ -254,6 +254,21 @@ A call takes 2.4 ms on an Apple Silicon laptop, and 1.8 ms of that is what macOS
 | `/usr/bin/true`, a program that does nothing | 1.5 ms | 1.8 ms | 2.3 ms |
 | **`cmdgate pretool`** | 2.1 ms | 2.4 ms | 3.0 ms |
 | [`python_hook.py`](benches/python_hook.py), 12 patterns | 14.7 ms | 15.8 ms | 20.1 ms |
+
+### `verify` in a large repository
+
+Median time of `cmdgate verify` if nothing has changed, on an Apple M4 with Git 2.47.1:
+
+| Files | No `paths` | `paths = ["dir_000/**"]` | `git status` alone |
+| ---: | ---: | ---: | ---: |
+| 500 | 7.2 ms | 6.8 ms | 5.1 ms |
+| 5,000 | 12.5 ms | 7.6 ms | 9.9 ms |
+| 20,000 | 28.8 ms | 9.6 ms | 26.8 ms |
+| 100,000, with the monitor of Git | 29.3 ms | 14.4 ms | 71.2 ms |
+
+- If all `paths` of all checks begin with a fixed name, such as `src/**` or `Cargo.*`, Git only looks there until a check is due. One pattern such as `**/*.rs`, or a check without `paths`, means a look at everything.
+- While there are changes that a check has to see, `verify` looks at everything, because a check may depend on other files too.
+- On macOS, `git config core.fsmonitor true` lets Git watch the files. `verify` uses this monitor in a large repository if it is running already, and never starts one. Any other value names a program, and that never runs. [SECURITY.md](SECURITY.md#the-file-system-monitor) has the details.
 
 ### Text that is made to be slow
 

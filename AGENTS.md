@@ -23,6 +23,8 @@ All but the last must pass before a commit.
 - A new key in a repository's `.cmdgate.toml` is a security decision. See the floor in [SECURITY.md](SECURITY.md).
 - `cmdgate-core` never prints, never exits and never panics.
 - Text from a command, a file or a check goes through `sanitize` before anybody sees it. `Problems` and `Failure` do that. `tests/escapes.rs` gets a line for every new place that shows such text.
+- `git` in `verify/git.rs` switches `core.fsmonitor` off. Only `monitor::ON` may turn it on, and only after `monitor::is_usable`. A program in that setting never runs, and no monitor is ever started.
+- `verify::scope` may make Git find more than the patterns of a check cover, never less. If in doubt, it asks for everything.
 - An option goes into `rules/options.rs` only for programs in which it always takes a value.
 - `unsafe` only in `crates/cmdgate-core/src/sys/`, with a `// SAFETY:` comment.
 - At most 500 lines per file.
@@ -39,6 +41,7 @@ All but the last must pass before a commit.
 | Which options hide a file | `crates/cmdgate-core/src/rules/options.rs` |
 | The pattern engine | `crates/cmdgate-core/src/regex/` |
 | Running checks | `crates/cmdgate-core/src/verify/`, `proc.rs`, `sys/` |
+| Where Git looks for changes | `crates/cmdgate-core/src/verify/scope.rs`, `monitor.rs`, tests in `crates/cmdgate-cli/tests/monorepo.rs` |
 | Keys of configuration files | `crates/cmdgate-cli/src/layer.rs`, their order in `config.rs` |
 | What agents send and expect | `crates/cmdgate-cli/src/payload.rs`, `dialect.rs`, `assets/hosts/` |
 | JSON output | The `Body` types next to each command, `assets/v1.output.schema.json` and its copy in `schemas/` |

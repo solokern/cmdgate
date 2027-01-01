@@ -63,7 +63,8 @@ fn shared_folder(folder: &Path) -> Option<PathBuf> {
     })
 }
 
-fn git_folder(folder: &Path) -> Option<PathBuf> {
+/// Where Git keeps the index and the state of this worktree.
+pub(crate) fn git_folder(folder: &Path) -> Option<PathBuf> {
     let root = root(folder)?;
     let dot_git = root.join(".git");
     if dot_git.is_dir() {

@@ -70,7 +70,11 @@
           "description": "`unchanged`: no file that a check cares about has changed. `passed_before` and `failed_before`: the same changes were checked before, and nothing ran.",
           "enum": ["unchanged", "passed", "passed_before", "failed", "failed_before", "timed_out"]
         },
-        "changed_files": { "type": "integer", "minimum": 0 },
+        "changed_files": {
+          "description": "Files that differ from the last commit that has passed. With `unchanged`, files that no check cares about may not be counted.",
+          "type": "integer",
+          "minimum": 0
+        },
         "passed": {
           "type": "array",
           "items": {
