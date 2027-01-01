@@ -4,8 +4,9 @@
 
 use crate::{proc, sanitize};
 use std::{
-    ffi::OsString,
-    os::unix::ffi::OsStrExt,
+    env,
+    ffi::{OsStr, OsString},
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -15,20 +16,40 @@ const GIT_LIMIT: Duration = Duration::from_secs(30);
 /// More than a hundred thousand changed files.
 pub(super) const GIT_OUTPUT: usize = 16 * 1024 * 1024;
 
-/// Where Git is. On a Mac, `/usr/bin/git` only looks for the real one, and that takes longer than
-/// all the rest of an unchanged repository.
+/// On a Mac, this only looks for the real Git.
+const STUB: &str = "/usr/bin/git";
+/// Where it looks, unless `DEVELOPER_DIR` names another place.
+const REAL: [&str; 2] = [
+    "/var/db/xcode_select_link/usr/bin/git",
+    "/Library/Developer/CommandLineTools/usr/bin/git",
+];
+
+/// Where Git is. To go through the stub takes longer than all the rest of an unchanged repository.
 fn program() -> PathBuf {
-    let folders = std::env::var_os("PATH").unwrap_or_default();
-    let mut found = std::env::split_paths(&folders).map(|folder| folder.join("git"));
-    let is_stub = cfg!(target_os = "macos")
-        && found.find(|git| git.is_file()).as_deref() == Some(Path::new("/usr/bin/git"));
-    let tools = [
-        "/var/db/xcode_select_link/usr/bin/git",
-        "/Library/Developer/CommandLineTools/usr/bin/git",
-    ];
-    let mut real = tools.iter().map(PathBuf::from);
-    let real = real.find(|git| is_stub && git.is_file());
+    let real = || {
+        let folders = env::var_os("PATH").unwrap_or_default();
+        let chosen = env::var_os("DEVELOPER_DIR");
+        let real = REAL.map(Path::new);
+        behind(Path::new(STUB), &real, &folders, chosen.as_deref())
+    };
+    let real = cfg!(target_os = "macos").then(real).flatten();
     real.unwrap_or_else(|| "git".into())
+}
+
+/// The first of `real` that can run, if `stub` is the Git that these folders lead to. None if somebody
+/// has chosen the tools for this run, because only the stub knows where those are.
+fn behind(stub: &Path, real: &[&Path], folders: &OsStr, chosen: Option<&OsStr>) -> Option<PathBuf> {
+    if chosen.is_some() {
+        return None;
+    }
+    let can_run = |file: &Path| {
+        let meta = file.metadata();
+        meta.is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    let mut found = env::split_paths(folders).map(|folder| folder.join("git"));
+    let is_stub = found.find(|git| can_run(git)).as_deref() == Some(stub);
+    let mut real = real.iter().filter(|git| is_stub && can_run(git));
+    real.next().map(|git| git.to_path_buf())
 }
 
 /// The output of a Git command. `settings` come before it, and `paths` at the end, where none of them
@@ -48,7 +69,7 @@ pub(super) fn git(
         command.arg("--").args(paths);
     }
     // Whoever calls from a Git hook has these set, maybe for another repository.
-    let names = std::env::vars_os().map(|(name, _)| name);
+    let names = env::vars_os().map(|(name, _)| name);
     let is_git = |name: &OsString| name.as_bytes().starts_with(b"GIT_");
     names.filter(is_git).for_each(|name| {
         command.env_remove(name);
@@ -67,5 +88,47 @@ pub(super) fn git(
             GIT_LIMIT.as_secs()
         )),
         Err(e) => Err(format!("cannot run git: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_stub_is_only_left_out_for_a_git_that_can_run() {
+        let top = env::temp_dir().join(format!("cmdgate-git-{}", std::process::id()));
+        let git = |folder: &str, mode: u32| {
+            let git = top.join(folder).join("git");
+            fs::create_dir_all(git.parent().unwrap()).unwrap();
+            fs::write(&git, "").unwrap();
+            fs::set_permissions(&git, fs::Permissions::from_mode(mode)).unwrap();
+            git
+        };
+        let (stub, other) = (git("stub", 0o755), git("other", 0o755));
+        let (broken, good) = (git("broken", 0o644), git("good", 0o755));
+        fs::create_dir_all(top.join("folder/git")).unwrap();
+        let (folder, missing) = (top.join("folder/git"), top.join("missing/git"));
+        let ask = |folders: &[&str], real: &[&PathBuf]| {
+            let folders = env::join_paths(folders.iter().map(|folder| top.join(folder))).unwrap();
+            let real: Vec<&Path> = real.iter().map(|git| git.as_path()).collect();
+            let found = behind(&stub, &real, &folders, None);
+            // `DEVELOPER_DIR` always wins.
+            let chosen = Some(OsStr::new("/Applications/Xcode-beta.app"));
+            assert_eq!(behind(&stub, &real, &folders, chosen), None);
+            found
+        };
+        // What cannot run is passed over, in `PATH` and behind the stub.
+        for folders in [&["stub", "other"][..], &["broken", "folder", "stub"]] {
+            let real = [&missing, &folder, &broken, &good, &other];
+            assert_eq!(ask(folders, &real).as_ref(), Some(&good), "{folders:?}");
+            assert_eq!(ask(folders, &[&missing, &broken]), None, "{folders:?}");
+        }
+        // Another Git comes first, or there is none.
+        for folders in [&["other", "stub"][..], &["broken"], &[]] {
+            assert_eq!(ask(folders, &[&good]), None, "{folders:?}");
+        }
+        fs::remove_dir_all(top).unwrap();
     }
 }

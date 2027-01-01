@@ -185,6 +185,7 @@ mod monitor {
         },
         path::{Path, PathBuf},
         process::{Command, Stdio},
+        thread,
     };
 
     /// A repository that is large enough to ask a monitor. Ends it with the test.
@@ -361,6 +362,31 @@ mod monitor {
         // The test would notice: Git itself does start one.
         home.git(&["status"]);
         assert!(large.is_running());
+    }
+
+    /// Whoever listens there only hears from us if the user has turned the monitor on.
+    #[test]
+    fn nobody_is_called_unless_it_is_turned_on() {
+        let large = Large::new();
+        let home = &large.0;
+        let listener = UnixListener::bind(short(&large.socket())).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        for value in ["false", "0", "yes", "/no/such/program", ""] {
+            home.git(&["config", "core.fsmonitor", value]);
+            assert_eq!(large.stop(), ("unchanged".into(), false), "{value:?}");
+            let call = listener.accept().map(drop);
+            assert_eq!(call.unwrap_err().kind(), ErrorKind::WouldBlock, "{value:?}");
+        }
+        home.git(&["config", "--unset", "core.fsmonitor"]);
+        assert_eq!(large.stop(), ("unchanged".into(), false));
+        let call = listener.accept().map(drop);
+        assert_eq!(call.unwrap_err().kind(), ErrorKind::WouldBlock);
+        // The test would notice. This one answers the first call and is gone for the second.
+        home.git(&["config", "core.fsmonitor", "true"]);
+        listener.set_nonblocking(false).unwrap();
+        let call = thread::spawn(move || listener.accept().map(drop));
+        assert_eq!(large.stop(), ("unchanged".into(), true));
+        call.join().unwrap().unwrap();
     }
 
     #[test]

@@ -59,7 +59,7 @@ Commands, paths, keys and values of configuration files, and the output of check
 `core.fsmonitor` can name a program, which Git then starts, or be `true` for a monitor of its own, `git fsmonitor--daemon`, which knows what has changed. `cmdgate verify` switches it off. In a repository with more than about 17,000 files, it makes one exception, and only if all of this is true:
 
 - The value that counts is the word `true` and nothing else. A path, `sh -c ...`, `true; x` and even `yes` or `1` keep it off. `core.fsmonitorHookVersion` is not set anywhere.
-- You have started the monitor already. Its socket in the Git folder must be a socket and not a link, and somebody must answer there. One that is left over from a crash does not count, because Git would start a new monitor then.
+- You have started the monitor already. Its socket in the Git folder must be a socket and not a link, both must belong to you, and somebody must answer there. One that is left over from a crash does not count, because Git would start a new monitor then. `cmdgate` only connects to it after everything else has turned out to be true.
 - `git version --build-options` says that Git has such a monitor. Before Git 2.36, `true` was the name of a program.
 - The system is macOS, the only one where this was tested.
 
